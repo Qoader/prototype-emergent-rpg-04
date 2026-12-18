@@ -3,16 +3,19 @@
   import type { GameSnapshot, GameController } from '../game/gameController';
   import { onMount, tick } from 'svelte';
   import { createBattleRuntime } from '../game/battleRuntime';
-  import { reachable } from '../game/battle/grid';
+  import { combatantAt, reachable } from '../game/battle/grid';
   import {
     BATTLE_RENDER_PADDING,
     BATTLE_TILE_SIZE,
+    battleCameraCenteredOnCombatants,
+    battleCellRevealInterval,
     battleSurfacePixelSize,
     clampBattleCameraAxis,
     revealBattleCameraAxis
   } from '../game/battleRendering';
   import type { Point } from '../game/types';
   import { canAttack } from '../game/battle/legality';
+  import { createBoardDrag, gridNavigationTarget } from '../game/battleBoardInput';
   export let battle: GameSnapshot['battle'];
   export let battleBusy: boolean;
   export let battleNotice: GameSnapshot['battleNotice'];
@@ -26,20 +29,17 @@
   let cameraX = 0;
   let cameraY = 0;
   let boardViewport: HTMLElement;
-  let gesture: 'idle' | 'pressed' | 'dragging' = 'idle';
-  let suppressClick = false;
-  let pointerId = -1;
-  let startX = 0;
-  let startY = 0;
-  let originX = 0;
-  let originY = 0;
+  const drag = createBoardDrag();
   let hoveredCost: number | undefined;
   let keyboardFocus: Point | null = null;
   $: boardWidth = battle ? battle.width * BATTLE_TILE_SIZE : BATTLE_TILE_SIZE * 10;
   $: boardHeight = battle ? battle.height * BATTLE_TILE_SIZE : BATTLE_TILE_SIZE * 10;
   $: surface = battle
     ? battleSurfacePixelSize(battle)
-    : { width: boardWidth + BATTLE_RENDER_PADDING * 2, height: boardHeight + BATTLE_RENDER_PADDING * 2 };
+    : {
+        width: boardWidth + BATTLE_RENDER_PADDING * 2,
+        height: boardHeight + BATTLE_RENDER_PADDING * 2
+      };
   $: surfaceWidth = surface.width;
   $: surfaceHeight = surface.height;
   const clampCamera = () => {
@@ -51,51 +51,25 @@
   };
   const centerCombatants = () => {
     if (!battle || !boardViewport) return;
-    const actors = Object.values(battle.combatants).filter((c) => c.hp > 0);
-    if (actors.length) {
-      const left = Math.min(...actors.map((c) => c.position.col));
-      const right = Math.max(...actors.map((c) => c.position.col + 1));
-      const top = Math.min(...actors.map((c) => c.position.row));
-      const bottom = Math.max(...actors.map((c) => c.position.row + 1));
-      const col = (left + right) / 2;
-      const row = (top + bottom) / 2;
-      cameraX = boardViewport.clientWidth / 2 - (BATTLE_RENDER_PADDING + col * BATTLE_TILE_SIZE);
-      cameraY = boardViewport.clientHeight / 2 - (BATTLE_RENDER_PADDING + row * BATTLE_TILE_SIZE);
-    }
+    const centered = battleCameraCenteredOnCombatants(battle, {
+      width: boardViewport.clientWidth,
+      height: boardViewport.clientHeight
+    });
+    if (centered) ({ x: cameraX, y: cameraY } = centered);
     clampCamera();
   };
-  const pointerStart = (event: PointerEvent) => {
-    if (gesture !== 'idle' || event.button !== 0 || !event.isPrimary) return;
-    pointerId = event.pointerId;
-    gesture = 'pressed';
-    suppressClick = false;
-    startX = event.clientX;
-    startY = event.clientY;
-    originX = cameraX;
-    originY = cameraY;
-  };
+  const pointerStart = (event: PointerEvent) => drag.press(event, { x: cameraX, y: cameraY });
   const pointerMove = (event: PointerEvent) => {
-    if (event.pointerId !== pointerId || gesture === 'idle') return;
-    const dx = event.clientX - startX;
-    const dy = event.clientY - startY;
-    if (gesture === 'pressed' && dx * dx + dy * dy < 36) return;
-    if (gesture === 'pressed') {
-      gesture = 'dragging';
-      boardViewport.setPointerCapture(pointerId);
-    }
-    cameraX = originX + dx;
-    cameraY = originY + dy;
+    const step = drag.move(event);
+    if (!step) return;
+    if (step.startedDragging) boardViewport.setPointerCapture(event.pointerId);
+    ({ x: cameraX, y: cameraY } = step.camera);
     clampCamera();
   };
   const pointerEnd = (event: PointerEvent) => {
-    if (event.pointerId !== pointerId) return;
-    const wasDragging = gesture === 'dragging';
-    const activePointer = pointerId;
-    gesture = 'idle';
-    pointerId = -1;
-    suppressClick = wasDragging;
-    if (boardViewport.hasPointerCapture(activePointer))
-      boardViewport.releasePointerCapture(activePointer);
+    const released = drag.release(event.pointerId);
+    if (released !== undefined && boardViewport.hasPointerCapture(released))
+      boardViewport.releasePointerCapture(released);
   };
   const pointerCaptureLost = (event: PointerEvent) => {
     // Capture loss bubbles. A tile can lose its implicit touch capture when
@@ -110,12 +84,10 @@
     const row = Math.floor(index / battle.width);
     const w = boardViewport.clientWidth;
     const h = boardViewport.clientHeight;
-    const targetLeft = Math.max(0, BATTLE_RENDER_PADDING + col * BATTLE_TILE_SIZE - BATTLE_RENDER_PADDING);
-    const targetRight = Math.min(surfaceWidth, BATTLE_RENDER_PADDING + (col + 1) * BATTLE_TILE_SIZE + BATTLE_RENDER_PADDING);
-    const targetTop = Math.max(0, BATTLE_RENDER_PADDING + row * BATTLE_TILE_SIZE - BATTLE_RENDER_PADDING);
-    const targetBottom = Math.min(surfaceHeight, BATTLE_RENDER_PADDING + (row + 1) * BATTLE_TILE_SIZE + BATTLE_RENDER_PADDING);
-    cameraX = revealBattleCameraAxis(cameraX, w, surfaceWidth, targetLeft, targetRight);
-    cameraY = revealBattleCameraAxis(cameraY, h, surfaceHeight, targetTop, targetBottom);
+    const x = battleCellRevealInterval(col, surfaceWidth);
+    const y = battleCellRevealInterval(row, surfaceHeight);
+    cameraX = revealBattleCameraAxis(cameraX, w, surfaceWidth, x.start, x.end);
+    cameraY = revealBattleCameraAxis(cameraY, h, surfaceHeight, y.start, y.end);
   };
   let focusIndex = 0;
   let lastActiveId: string | undefined;
@@ -168,26 +140,19 @@
   });
   const gridKey = (event: globalThis.KeyboardEvent, index: number, col: number, row: number) => {
     if (!battle) return;
-    let next = index;
-    if (event.key === 'ArrowUp') next = Math.max(0, index - battle.width);
-    else if (event.key === 'ArrowDown')
-      next = Math.min(battle.width * battle.height - 1, index + battle.width);
-    else if (event.key === 'ArrowLeft') next = index % battle.width ? index - 1 : index;
-    else if (event.key === 'ArrowRight')
-      next = index % battle.width < battle.width - 1 ? index + 1 : index;
-    else if (event.key === 'Enter' || event.key === ' ') {
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       cellClick(
-        Object.values(battle.combatants).find(
-          (c) => c.hp > 0 && c.position.col === col && c.position.row === row
-        ),
+        combatantAt(battle, { col, row }),
         col,
         row,
         Boolean(cells.get(`${col},${row}`)?.distance),
         false
       );
       return;
-    } else return;
+    }
+    const next = gridNavigationTarget(event.key, index, battle.width, battle.height);
+    if (next === undefined) return;
     event.preventDefault();
     focusIndex = next;
     revealFocus(next);
@@ -215,12 +180,18 @@
     };
   });
   $: player = battle?.combatants.player;
-  $: goblin = battle && Object.values(battle.combatants).find((c) => c.side === 'goblin' && c.hp > 0);
+  $: goblin =
+    battle && Object.values(battle.combatants).find((c) => c.side === 'goblin' && c.hp > 0);
   $: cells = battle && player ? reachable(battle, 'player') : new Map();
   const move = (col: number, row: number) =>
     dispatch({ kind: 'move', actorId: 'player', destination: { col, row } });
   let selectedEnemyId: string | undefined;
-  $: if (!selectedEnemyId || !battle?.combatants[selectedEnemyId] || battle.combatants[selectedEnemyId]?.hp <= 0) selectedEnemyId = goblin?.id;
+  $: if (
+    !selectedEnemyId ||
+    !battle?.combatants[selectedEnemyId] ||
+    battle.combatants[selectedEnemyId]?.hp <= 0
+  )
+    selectedEnemyId = goblin?.id;
   const attack = () => {
     if (selectedEnemyId && battle && canAttack(battle, 'player', selectedEnemyId))
       dispatch({ kind: 'attack', actorId: 'player', targetId: selectedEnemyId });
@@ -233,14 +204,24 @@
     !battleBusy &&
     !battle.visual?.[battle.activeId]?.moving
   );
-  $: attackReady = Boolean(battle && selectedEnemyId && canAct && canAttack(battle, 'player', selectedEnemyId));
-  $: movementTargets = canAct ? [...cells.values()].filter((cell) => cell.distance > 0).map((cell) => cell.point) : [];
-  $: attackTargets = canAct && battle
-    ? Object.values(battle.combatants).filter((combatant) => combatant.side === 'goblin' && canAttack(battle, 'player', combatant.id)).map((combatant) => combatant.position)
+  $: attackReady = Boolean(
+    battle && selectedEnemyId && canAct && canAttack(battle, 'player', selectedEnemyId)
+  );
+  $: movementTargets = canAct
+    ? [...cells.values()].filter((cell) => cell.distance > 0).map((cell) => cell.point)
     : [];
+  $: attackTargets =
+    canAct && battle
+      ? Object.values(battle.combatants)
+          .filter(
+            (combatant) => combatant.side === 'goblin' && canAttack(battle, 'player', combatant.id)
+          )
+          .map((combatant) => combatant.position)
+      : [];
   $: movementTargetKeys = new Set(movementTargets.map((point) => `${point.col},${point.row}`));
   $: attackTargetKeys = new Set(attackTargets.map((point) => `${point.col},${point.row}`));
-  $: if (battle && battleRuntime) battleRuntime.update(battle, { movementTargets, attackTargets, keyboardFocus });
+  $: if (battle && battleRuntime)
+    battleRuntime.update(battle, { movementTargets, attackTargets, keyboardFocus });
   $: if (battle?.outcome && battle.outcome !== lastOutcome) {
     lastOutcome = battle.outcome;
     void tick().then(() => continueButton?.focus());
@@ -253,13 +234,10 @@
     reachableCell: boolean,
     pointerActivation = true
   ) => {
-    if (pointerActivation && suppressClick) {
-      suppressClick = false;
-      return;
-    }
+    if (pointerActivation && drag.consumeSuppressedClick()) return;
     if (!canAct) return;
     if (occupant?.side === 'goblin') {
-      selectedEnemyId = Object.values(battle!.combatants).find((c) => c.hp > 0 && c.position.col === col && c.position.row === row)?.id;
+      selectedEnemyId = combatantAt(battle!, { col, row })?.id;
       attack();
       return;
     }
@@ -304,9 +282,14 @@
           {@const combatant = battle.combatants[id]}
           {#if combatant}
             <li class:active={id === battle.activeId} class:dead={combatant.hp <= 0}>
-              {combatant.kind === 'player' ? 'You' : combatant.kind === 'adventurer' ? 'Adventurer' : 'Goblin'}
+              {combatant.kind === 'player'
+                ? 'You'
+                : combatant.kind === 'adventurer'
+                  ? 'Adventurer'
+                  : 'Goblin'}
               · HP {combatant.hp}/{combatant.maxHp} · AP/MP {combatant.ap}/{combatant.mp}
-              {#if combatant.eligibleFromRound > battle.turn} (joins round {combatant.eligibleFromRound}){/if}
+              {#if combatant.eligibleFromRound > battle.turn}
+                (joins round {combatant.eligibleFromRound}){/if}
             </li>
           {/if}
         {/each}
@@ -340,9 +323,9 @@
             {#each Array.from({ length: battle.width * battle.height }, (_, index) => index) as index (index)}
               {@const col = index % battle.width}{@const row = Math.floor(
                 index / battle.width
-              )}{@const occupant = Object.values(battle.combatants).find(
-                (c) => c.hp > 0 && c.position.col === col && c.position.row === row
-              )}{@const cell = cells.get(`${col},${row}`)}
+              )}{@const occupant = combatantAt(battle, { col, row })}{@const cell = cells.get(
+                `${col},${row}`
+              )}
               <button
                 bind:this={cellRefs[index]}
                 tabindex={index === focusIndex ? 0 : -1}
@@ -450,9 +433,25 @@
     width: 100%;
     margin: auto;
   }
-  .roster { grid-column: 1 / -1; display: flex; gap: .35rem .75rem; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; font-size: .76rem; color: #cbd8c0; }
-  .roster .active { color: #fff3b0; font-weight: bold; }
-  .roster .dead { opacity: .45; text-decoration: line-through; }
+  .roster {
+    grid-column: 1 / -1;
+    display: flex;
+    gap: 0.35rem 0.75rem;
+    flex-wrap: wrap;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.76rem;
+    color: #cbd8c0;
+  }
+  .roster .active {
+    color: #fff3b0;
+    font-weight: bold;
+  }
+  .roster .dead {
+    opacity: 0.45;
+    text-decoration: line-through;
+  }
   .eyebrow {
     margin: 0;
     color: #d6b867;
@@ -520,7 +519,9 @@
     pointer-events: none;
     z-index: 2;
   }
-  .battle-board.ready .board-content::after { display: none; }
+  .battle-board.ready .board-content::after {
+    display: none;
+  }
   .grid {
     position: absolute;
     left: 8px;

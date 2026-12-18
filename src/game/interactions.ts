@@ -41,3 +41,14 @@ export const advanceSearch = (
 };
 export const searchResultMessage = (state: Extract<InteractionState, { kind: 'results' }>) =>
   state.found.length ? '' : state.foundAny ? 'No discovered items remaining.' : 'Nothing found.';
+/** Search results after the player has taken `quantity` of a found item. */
+export const takeFoundStack = (
+  state: Extract<InteractionState, { kind: 'results' }>,
+  id: ItemId,
+  quantity: number
+): InteractionState => ({
+  ...state,
+  found: state.found
+    .map((stack) => (stack.id === id ? { ...stack, quantity: stack.quantity - quantity } : stack))
+    .filter((stack) => stack.quantity > 0)
+});

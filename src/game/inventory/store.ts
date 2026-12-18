@@ -98,3 +98,4 @@ export function createInventoryService() {
     takeGround
   };
 }
+export type InventoryService = ReturnType<typeof createInventoryService>;

@@ -512,7 +512,18 @@ test.describe('deterministic tactical battle fixture', () => {
   test('returns to the map and completes a second encounter', async ({ page }) => {
     const pageErrors: Error[] = [];
     page.on('pageerror', (error) => pageErrors.push(error));
-    await page.goto('/?battle-fixture');
+    // NPCs freeze from a battle's end until Continue, and goblins sharing the
+    // player's tile join the first battle, so later encounters are started
+    // explicitly with goblins that wait elsewhere on the map.
+    await page.goto('/?battle-fixture-solo');
+    const startEncounter = (index: number) =>
+      page.evaluate(
+        (goblin) =>
+          (
+            window as typeof globalThis & { __startFixtureEncounter?: (index: number) => void }
+          ).__startFixtureEncounter?.(goblin),
+        index
+      );
     const winEncounter = async () => {
       await expect(page.getByRole('region', { name: 'Tactical battle' })).toBeVisible({
         timeout: 8000
@@ -534,10 +545,11 @@ test.describe('deterministic tactical battle fixture', () => {
       await expect(page.getByTestId('game-canvas')).toBeVisible();
     };
     await winEncounter();
-    await expect(page.getByRole('region', { name: 'Tactical battle' })).toBeVisible({
-      timeout: 3000
-    });
+    await expect(page.getByRole('region', { name: 'Tactical battle' })).toHaveCount(0);
+    await startEncounter(1);
     await winEncounter();
+    await expect(page.getByRole('region', { name: 'Tactical battle' })).toHaveCount(0);
+    await startEncounter(2);
     await expect(page.getByRole('region', { name: 'Tactical battle' })).toBeVisible({
       timeout: 3000
     });
@@ -555,8 +567,8 @@ test.describe('deterministic tactical battle fixture', () => {
     await expect(battle).toBeVisible({ timeout: 8000 });
     await expect(endTurn).toBeEnabled({ timeout: 5000 });
 
-    // This boundary simulates the stale-backtrack remote goblin and admits
-    // the nearby ally before the AI receives its turn.
+    // This boundary admits the walking adventurer ally and the other goblins
+    // from the battle tile before the AI receives its turn.
     await endTurn.click();
     await expect(battle.getByRole('list', { name: 'Turn order' })).toContainText('Adventurer');
     await expect(endTurn).toBeEnabled({ timeout: 10000 });

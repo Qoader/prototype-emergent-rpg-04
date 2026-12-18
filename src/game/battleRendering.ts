@@ -99,3 +99,29 @@ export function revealBattleCameraAxis(
   }
   return clampBattleCameraAxis(requested, viewportExtent, surfaceExtent);
 }
+
+/** Surface-space interval of one board cell, widened by the render padding on both sides. */
+export function battleCellRevealInterval(index: number, surfaceExtent: number) {
+  const start = BATTLE_RENDER_PADDING + index * BATTLE_TILE_SIZE;
+  return {
+    start: Math.max(0, start - BATTLE_RENDER_PADDING),
+    end: Math.min(surfaceExtent, start + BATTLE_TILE_SIZE + BATTLE_RENDER_PADDING)
+  };
+}
+
+/** Unclamped camera offset that centers the bounding box of living combatants, if any. */
+export function battleCameraCenteredOnCombatants(
+  state: Pick<BattleState, 'combatants'>,
+  viewport: { width: number; height: number }
+): { x: number; y: number } | undefined {
+  const actors = Object.values(state.combatants).filter((c) => c.hp > 0);
+  if (!actors.length) return undefined;
+  const left = Math.min(...actors.map((c) => c.position.col));
+  const right = Math.max(...actors.map((c) => c.position.col + 1));
+  const top = Math.min(...actors.map((c) => c.position.row));
+  const bottom = Math.max(...actors.map((c) => c.position.row + 1));
+  return {
+    x: viewport.width / 2 - (BATTLE_RENDER_PADDING + ((left + right) / 2) * BATTLE_TILE_SIZE),
+    y: viewport.height / 2 - (BATTLE_RENDER_PADDING + ((top + bottom) / 2) * BATTLE_TILE_SIZE)
+  };
+}

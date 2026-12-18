@@ -37,3 +37,4 @@ export function createSearchKnowledge() {
     })
   };
 }
+export type SearchKnowledge = ReturnType<typeof createSearchKnowledge>;

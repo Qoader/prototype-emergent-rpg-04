@@ -10,4 +10,12 @@ export const cardinalNeighbors = (point: Readonly<Point>): Point[] => [
 export const containsPoint = (
   bounds: { left: number; top: number; right: number; bottom: number },
   point: Readonly<Point>
-) => point.col >= bounds.left && point.col <= bounds.right && point.row >= bounds.top && point.row <= bounds.bottom;
+) =>
+  point.col >= bounds.left &&
+  point.col <= bounds.right &&
+  point.row >= bounds.top &&
+  point.row <= bounds.bottom;
+export const samePoint = (a: Readonly<Point>, b: Readonly<Point>) =>
+  a.col === b.col && a.row === b.row;
+/** Numeric tile key for maps queried on every simulation step. */
+export const packedTileKey = (point: Readonly<Point>) => point.row * 65536 + point.col;
