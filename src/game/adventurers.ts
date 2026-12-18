@@ -28,12 +28,15 @@ const seeded = (seed: number, id: string) => {
 
 function path(reader: TileReader, start: Point, goal: Point, allowed: (p: Point) => boolean, bounds?: Settlement['bounds']): Point[] | null {
   if (!allowed(start) || !allowed(goal)) return null;
-  const queue = [start]; const came = new Map<string, Point>(); const seen = new Set([key(start)]);
+  // Numeric keys and push+reverse: this BFS can span the road network.
+  const id = (p: Point) => (p.row + 1) * 65536 + p.col + 1;
+  const startId = id(start), goalId = id(goal);
+  const queue = [start]; const came = new Map<number, Point>(); const seen = new Set([startId]);
   const inside = (p: Point) => !bounds || (p.col >= bounds.left && p.col <= bounds.right && p.row >= bounds.top && p.row <= bounds.bottom);
   for (let i = 0; i < queue.length; i += 1) {
     const current = queue[i]!;
-    if (key(current) === key(goal)) { const route: Point[] = []; let c = current; while (key(c) !== key(start)) { route.unshift(c); c = came.get(key(c))!; } return route; }
-    for (const d of dirs) { const n = { col: current.col + d.col, row: current.row + d.row }; if (!inside(n) || !reader.getTile(n)?.walkable || !allowed(n) || seen.has(key(n))) continue; seen.add(key(n)); came.set(key(n), current); queue.push(n); }
+    if (id(current) === goalId) { const route: Point[] = []; let c = current; while (id(c) !== startId) { route.push(c); c = came.get(id(c))!; } return route.reverse(); }
+    for (const d of dirs) { const n = { col: current.col + d.col, row: current.row + d.row }; const nId = id(n); if (!inside(n) || !reader.getTile(n)?.walkable || !allowed(n) || seen.has(nId)) continue; seen.add(nId); came.set(nId, current); queue.push(n); }
   }
   return null;
 }
@@ -71,6 +74,15 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     localTargets.set(s.id, result); return result;
   };
   const roadAllowed = (p: Point) => { const t = reader.getTile(p); if (!t?.walkable) return false; if (isTraversableRoute(t.kind)) return true; return settlements.some((s) => p.col >= s.bounds.left && p.col <= s.bounds.right && p.row >= s.bounds.top && p.row <= s.bounds.bottom); };
+  // Road routes are static for a world: cache them by exact start tile and
+  // destination, and hand out copies because movement consumes its route.
+  const travelRoutes = new Map<string, Point[] | null>();
+  const travelRoute = (start: Point, target: Settlement) => {
+    const id = `${start.col},${start.row}>${target.id}`;
+    let route = travelRoutes.get(id);
+    if (route === undefined) { route = path(reader, start, { col: target.col, row: target.row }, roadAllowed); travelRoutes.set(id, route); }
+    return route && [...route];
+  };
   const chooseTravel = (state: (typeof states)[number]) => {
     const candidates = [...new Set((adjacency.get(state.settlement.id) ?? []).filter((id) => byId.has(id)))];
     const alternatives = candidates.filter((id) => id !== state.previous);
@@ -80,7 +92,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     while (pending.length) {
       const destination = pending.splice(Math.floor(state.random() * pending.length), 1)[0]!;
       const target = byId.get(destination)!;
-      const route = path(reader, state.movement.tile, { col: target.col, row: target.row }, roadAllowed);
+      const route = travelRoute(state.movement.tile, target);
       if (route) { state.destination = destination; state.previous = state.settlement.id; state.current = null; state.phase = 'traveling'; state.movement.route = route; state.movement.destination = { col: target.col, row: target.row }; return true; }
     }
     return false;
@@ -128,7 +140,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     }
     if (state.pause > 0) { state.pause = Math.max(0, state.pause - dt); return; }
     if (!state.movement.route.length) {
-      const candidates = local(state.settlement).filter((p) => key(p) !== key(state.movement.tile));
+      const here = state.movement.tile; const candidates = local(state.settlement).filter((p) => p.col !== here.col || p.row !== here.row);
       state.target = candidates.length ? candidates[Math.floor(state.random() * candidates.length)]! : null;
       if (state.target) state.movement.route = path(reader, state.movement.tile, state.target, (p) => reader.getTile(p)?.walkable === true, state.settlement.bounds) ?? [];
       state.movement.destination = state.target;
@@ -141,6 +153,8 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
   const tick = (delta: number) => { accumulator += Math.min(Math.max(0, delta), 0.1); while (accumulator >= 1 / 60) { for (const state of states) tickOne(state, 1 / 60); accumulator -= 1 / 60; } };
   const snapshots = () => states.map((s): AdventurerSnapshot => ({ id: s.id, position: { ...s.movement.position }, tile: { ...s.movement.tile }, facing: s.movement.facing, walking: s.movement.route.length > 0, phase: s.phase, currentSettlementId: s.current, previousSettlementId: s.previous, destinationSettlementId: s.destination }));
   const step = (delta: number) => { for (const state of states) tickOne(state, delta); };
+  /** Allocation-free read of live actor state; callers must not retain or mutate the values. */
+  const forEachActor = (visit: (id: string, tile: Readonly<Point>, position: Readonly<{ x: number; y: number }>, facing: Facing, walking: boolean) => void) => { for (const state of states) visit(state.id, state.movement.tile, state.movement.position, state.movement.facing, state.movement.route.length > 0); };
   const respondToBattle = (destination: Point, detect: Point) => {
     for (const state of states) {
       if (state.battle || (state.movement.tile.col - detect.col) ** 2 + (state.movement.tile.row - detect.row) ** 2 > 64) continue;
@@ -168,7 +182,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     state.battle = null;
   } };
   const remove = (id: string) => { const index = states.findIndex((state) => state.id === id); if (index < 0) return false; states.splice(index, 1); return true; };
-  return { tick, step, snapshots, respondToBattle, respondToBattleFor, battleResponses, setParticipant, holdForBattle, releaseBattle, clearBattleResponses, remove };
+  return { tick, step, snapshots, forEachActor, respondToBattle, respondToBattleFor, battleResponses, setParticipant, holdForBattle, releaseBattle, clearBattleResponses, remove };
 }
 
 export type AdventurerSimulation = ReturnType<typeof createAdventurerSimulation>;

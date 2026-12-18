@@ -5,7 +5,9 @@ export type NavigationResult = { destination: Point; route: Point[] };
 const directions = [-1, 0, 1]
   .flatMap((row) => [-1, 0, 1].map((col) => ({ col, row })))
   .filter((step) => step.col || step.row);
-const key = (point: Point) => `${point.col},${point.row}`;
+// Numeric keys avoid a string allocation per lookup. Searches only step one
+// tile beyond walkable (in-map) tiles, so coordinates stay within -1..65534.
+const key = (point: Point) => (point.row + 1) * 65536 + point.col + 1;
 const distance = (a: Point, b: Point) => Math.hypot(a.col - b.col, a.row - b.row);
 const readerFor = (map: WorldMap | TileReader): TileReader => {
   const source: TileReader = 'getTile' in map
@@ -14,7 +16,7 @@ const readerFor = (map: WorldMap | TileReader): TileReader => {
   // A search visits the same cells repeatedly (especially when checking
   // diagonal corner cutting). Keep this cache local to the search so it has
   // no invalidation or world lifetime concerns.
-  const cache = new Map<string, ReturnType<TileReader['getTile']>>();
+  const cache = new Map<number, ReturnType<TileReader['getTile']>>();
   return { width: source.width, height: source.height, getTile: (point) => {
     const id = key(point);
     if (cache.has(id)) return cache.get(id);
@@ -33,18 +35,21 @@ function inBounds(point: Point, bounds?: SearchBounds) {
   );
 }
 function neighbors(reader: TileReader, point: Point, bounds?: SearchBounds, cardinalOnly = false): Point[] {
-  return directions.filter((step) => !cardinalOnly || !step.col || !step.row).flatMap((step) => {
+  const result: Point[] = [];
+  for (const step of directions) {
+    const diagonal = step.col !== 0 && step.row !== 0;
+    if (cardinalOnly && diagonal) continue;
     const next = { col: point.col + step.col, row: point.row + step.row };
-    if (!inBounds(next, bounds) || !reader.getTile(next)?.walkable) return [];
+    if (!inBounds(next, bounds) || !reader.getTile(next)?.walkable) continue;
     if (
-      step.col &&
-      step.row &&
+      diagonal &&
       (!reader.getTile({ col: point.col + step.col, row: point.row })?.walkable ||
         !reader.getTile({ col: point.col, row: point.row + step.row })?.walkable)
     )
-      return [];
-    return [next];
-  });
+      continue;
+    result.push(next);
+  }
+  return result;
 }
 class MinHeap<T> {
   private readonly values: T[] = [];
@@ -126,14 +131,16 @@ export function findPath(
     return null;
   const open = new MinHeap<{ point: Point; score: number }>((a, b) => a.score - b.score);
   open.push({ point: start, score: 0 });
-  const came = new Map<string, Point>();
+  const came = new Map<number, Point>();
   const cost = new Map([[key(start), 0]]);
+  const goalKey = key(goal), startKey = key(start);
   while (open.size) {
     const current = open.pop()!.point;
-    if (key(current) === key(goal)) {
+    const currentKey = key(current);
+    if (currentKey === goalKey) {
       const route: Point[] = [];
       let cursor = current;
-      while (key(cursor) !== key(start)) {
+      while (key(cursor) !== startKey) {
         route.push(cursor);
         cursor = came.get(key(cursor))!;
       }
@@ -142,10 +149,11 @@ export function findPath(
     }
     for (const next of neighbors(reader, current, bounds, options.cardinalOnly)) {
       const step = next.col !== current.col && next.row !== current.row ? Math.SQRT2 : 1;
-      const nextCost = cost.get(key(current))! + step;
-      if (nextCost >= (cost.get(key(next)) ?? Infinity)) continue;
-      cost.set(key(next), nextCost);
-      came.set(key(next), current);
+      const nextCost = cost.get(currentKey)! + step;
+      const nextKey = key(next);
+      if (nextCost >= (cost.get(nextKey) ?? Infinity)) continue;
+      cost.set(nextKey, nextCost);
+      came.set(nextKey, current);
       open.push({ point: next, score: nextCost + (options.cardinalOnly ? Math.abs(next.col - goal.col) + Math.abs(next.row - goal.row) : distance(next, goal)) });
     }
   }

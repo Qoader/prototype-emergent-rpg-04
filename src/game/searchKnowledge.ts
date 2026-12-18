@@ -30,6 +30,7 @@ export function createSearchKnowledge() {
     markTile,
     completeSearch: (tile: Readonly<Point>, foundAny: boolean) =>
       foundAny ? markTile(tile) : clearTile(tile),
+    revision: () => revision,
     snapshot: (): SearchKnowledgeSnapshot => ({
       revision,
       tiles: [...marked.values()].map((tile) => ({ ...tile }))

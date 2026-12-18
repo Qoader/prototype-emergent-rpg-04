@@ -57,15 +57,25 @@ const flowerAt = (seed: number, point: Point, isolatedRate: number, patchActivat
   }
   return true;
 };
+// Hot path for every procedural tile (and up to 9× more for highland rocks):
+// kept allocation-free apart from the single result object.
 const regionFor = (seed: number, point: Point) => {
   const cellCol = Math.floor(point.col / REGION_SCALE), cellRow = Math.floor(point.row / REGION_SCALE);
-  const regionSeed = (col: number, row: number) => ({ col: col * REGION_SCALE + Math.floor(hash(seed ^ 0x2c1b3c6d, col, row) * 11) - REGION_JITTER, row: row * REGION_SCALE + Math.floor(hash(seed ^ 0x7f4a7c15, col, row) * 11) - REGION_JITTER });
-  let best = { cellCol, cellRow, distance: Number.POSITIVE_INFINITY };
+  const colSeed = seed ^ 0x2c1b3c6d, rowSeed = seed ^ 0x7f4a7c15;
+  let bestCol = cellCol, bestRow = cellRow, bestDistance = Number.POSITIVE_INFINITY;
   for (let row = cellRow - 1; row <= cellRow + 1; row += 1) for (let col = cellCol - 1; col <= cellCol + 1; col += 1) {
-    const candidate = regionSeed(col, row), distance = (candidate.col - point.col) ** 2 + (candidate.row - point.row) ** 2;
-    if (distance < best.distance || (distance === best.distance && (row < best.cellRow || (row === best.cellRow && col < best.cellCol)))) best = { cellCol: col, cellRow: row, distance };
+    const seedCol = col * REGION_SCALE + Math.floor(hash(colSeed, col, row) * 11) - REGION_JITTER;
+    const seedRow = row * REGION_SCALE + Math.floor(hash(rowSeed, col, row) * 11) - REGION_JITTER;
+    const distance = (seedCol - point.col) ** 2 + (seedRow - point.row) ** 2;
+    if (distance < bestDistance || (distance === bestDistance && (row < bestRow || (row === bestRow && col < bestCol)))) { bestCol = col; bestRow = row; bestDistance = distance; }
   }
-  return best;
+  return { cellCol: bestCol, cellRow: bestRow, distance: bestDistance };
+};
+const shareEntries = new WeakMap<object, [TileKind, number][]>();
+const sharesFor = (shares: object) => {
+  let entries = shareEntries.get(shares);
+  if (!entries) { entries = Object.entries(shares) as [TileKind, number][]; shareEntries.set(shares, entries); }
+  return entries;
 };
 export function createTerrainSampler(context: TerrainContext): TerrainSampler {
   const countryFor = (point: Point) => context.countries[Math.min(4, Math.floor(point.col / (MAP_WIDTH / 5)))] ?? context.countries[0]!;
@@ -75,7 +85,7 @@ export function createTerrainSampler(context: TerrainContext): TerrainSampler {
     const region = regionFor(context.seed + terrainSalt + country.id.length * 7919, point);
     const value = hash(context.seed + terrainSalt, region.cellCol, region.cellRow);
     let cursor = 0;
-    for (const [kind, share] of Object.entries(config.shares)) { cursor += share; if (value < cursor) return kind as TileKind; }
+    for (const [kind, share] of sharesFor(config.shares)) { cursor += share; if (value < cursor) return kind; }
     return config.fallback;
   };
   return { baseTile(point) {

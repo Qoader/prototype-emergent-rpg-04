@@ -59,6 +59,28 @@ function positionWorldCharacter(
   view.zIndex = y;
 }
 
+function createPerfOverlay(host: HTMLElement) {
+  const element = document.createElement('pre');
+  element.dataset.testid = 'perf-overlay';
+  element.style.cssText =
+    'position:absolute;right:8px;bottom:8px;margin:0;padding:4px 6px;font:11px monospace;color:#fff3b0;background:#0d1726cc;pointer-events:none;z-index:10';
+  host.appendChild(element);
+  const totals = { simulate: 0, draw: 0, render: 0, worst: 0, frames: 0 };
+  return {
+    record(simulate: number, draw: number, render: number) {
+      totals.simulate += simulate;
+      totals.draw += draw;
+      totals.render += render;
+      totals.worst = Math.max(totals.worst, simulate + draw + render);
+      if (++totals.frames < 30) return;
+      const avg = (value: number) => (value / totals.frames).toFixed(2);
+      element.textContent = `sim ${avg(totals.simulate)}ms  draw ${avg(totals.draw)}ms  render ${avg(totals.render)}ms  worst ${totals.worst.toFixed(1)}ms`;
+      Object.assign(totals, { simulate: 0, draw: 0, render: 0, worst: 0, frames: 0 });
+    },
+    destroy: () => element.remove()
+  };
+}
+
 export function createGameRuntime({
   host,
   map,
@@ -130,6 +152,20 @@ export function createGameRuntime({
       app.stage.addChild(world);
       // This is a Pixi resource registry, not Svelte state.
       const chunkResources = createChunkResourceRegistry();
+      // Landmarks and nests are static: index them by chunk once instead of
+      // scanning every one for each streamed chunk.
+      const byChunk = <T extends { col: number; row: number }>(values: readonly T[]) => {
+        const index = new Map<string, T[]>();
+        for (const value of values) {
+          const id = `${Math.floor(value.col / CHUNK_SIZE)},${Math.floor(value.row / CHUNK_SIZE)}`;
+          const list = index.get(id);
+          if (list) list.push(value);
+          else index.set(id, [value]);
+        }
+        return index;
+      };
+      const featuresByChunk = byChunk(map.features ?? []);
+      const nestsByChunk = byChunk(map.goblinNests ?? []);
       const renderChunk = (chunkCol: number, chunkRow: number) => {
         const id = `${chunkCol},${chunkRow}`;
         const ground = new Graphics();
@@ -175,12 +211,7 @@ export function createGameRuntime({
             }
           }
         groundLayer.addChild(ground);
-        for (const feature of map.features ?? []) {
-          if (
-            Math.floor(feature.col / CHUNK_SIZE) !== chunkCol ||
-            Math.floor(feature.row / CHUNK_SIZE) !== chunkRow
-          )
-            continue;
+        for (const feature of featuresByChunk.get(id) ?? []) {
           const landmark = new Graphics();
           const x = feature.col * TILE_SIZE + 24;
           const y = feature.row * TILE_SIZE + 24;
@@ -193,12 +224,7 @@ export function createGameRuntime({
           depthLayer.addChild(landmark);
           depth.push(landmark);
         }
-        for (const nest of map.goblinNests ?? []) {
-          if (
-            Math.floor(nest.col / CHUNK_SIZE) !== chunkCol ||
-            Math.floor(nest.row / CHUNK_SIZE) !== chunkRow
-          )
-            continue;
+        for (const nest of nestsByChunk.get(id) ?? []) {
           const x = nest.col * TILE_SIZE + 24;
           const y = nest.row * TILE_SIZE + 24;
           const camp = new Graphics()
@@ -215,31 +241,46 @@ export function createGameRuntime({
         chunkResources.set(id, { ground, depth });
       };
       let lastChunkWindow = '';
+      // Chunks in the guard ring are off-screen prefetch: build them a few per
+      // frame so crossing a chunk boundary does not build a whole row at once.
+      let pendingChunks: string[] = [];
+      const PREFETCH_CHUNKS_PER_FRAME = 1;
+      const buildChunk = (id: string) => {
+        const [x, y] = id.split(',').map(Number);
+        renderChunk(x!, y!);
+      };
       const syncChunks = () => {
-        const range = chunkRangeForViewport(map, camera, {
-          width: host.clientWidth,
-          height: host.clientHeight
-        });
+        const viewport = { width: host.clientWidth, height: host.clientHeight };
+        const range = chunkRangeForViewport(map, camera, viewport);
         const windowId = `${range.left},${range.top},${range.right},${range.bottom}`;
-        const needed = new Set<string>();
-        for (let y = range.top; y <= range.bottom; y++)
-          for (let x = range.left; x <= range.right; x++) {
-            needed.add(`${x},${y}`);
-          }
-        // Pathfinding can touch tiles beyond the rendered views. Keep that
-        // cache bounded even when the camera remains in the same window.
-        tileStore.retainChunks(needed);
-        if (windowId === lastChunkWindow) return;
-        lastChunkWindow = windowId;
-        for (const id of needed) {
-          if (chunkResources.has(id)) continue;
-          const [x, y] = id.split(',').map(Number);
-          renderChunk(x, y);
+        if (windowId !== lastChunkWindow) {
+          lastChunkWindow = windowId;
+          const visible = chunkRangeForViewport(map, camera, viewport, 0);
+          const needed = new Set<string>();
+          pendingChunks = [];
+          for (let y = range.top; y <= range.bottom; y++)
+            for (let x = range.left; x <= range.right; x++) {
+              const id = `${x},${y}`;
+              needed.add(id);
+              if (chunkResources.has(id)) continue;
+              const onScreen = x >= visible.left && x <= visible.right && y >= visible.top && y <= visible.bottom;
+              if (onScreen) buildChunk(id);
+              else pendingChunks.push(id);
+            }
+          for (const [id] of chunkResources.values())
+            if (!needed.has(id)) {
+              chunkResources.destroy(id);
+            }
+          // Pathfinding can touch tiles beyond the rendered views; the store
+          // keeps that cache bounded while preferring the rendered window.
+          tileStore.retainChunks(needed);
         }
-        for (const [id] of chunkResources.values())
-          if (!needed.has(id)) {
-            chunkResources.destroy(id);
-          }
+        for (let built = 0; built < PREFETCH_CHUNKS_PER_FRAME && pendingChunks.length; ) {
+          const id = pendingChunks.shift()!;
+          if (chunkResources.has(id)) continue;
+          buildChunk(id);
+          built++;
+        }
       };
       depthLayer.addChild(player.view);
       for (const snapshot of controller.adventurers.snapshots()) {
@@ -282,19 +323,49 @@ export function createGameRuntime({
       let animationTime = 0;
       let battleAnimationTime = 0;
       let lastAnimation: `${PlayerAnimation}:${string}` = 'idle:south';
+      let lastScreen = { x: NaN, y: NaN, width: NaN, height: NaN };
+      let lastMarker: { col: number; row: number } | null | undefined;
+      let lastSearchProgress = -1;
+      const participating = (id: string) => controller.battles.membership(id)?.stage === 'participating';
+      // Characters are only positioned and animated when near the viewport;
+      // the margin covers sprite extent above and beside the foot position.
+      const CULL_MARGIN = TILE_SIZE * 2;
+      const onScreen = (position: Readonly<{ x: number; y: number }>, viewport: WorldViewport) => {
+        const x = position.x * TILE_SIZE, y = position.y * TILE_SIZE;
+        return x >= viewport.left - CULL_MARGIN && x <= viewport.right + CULL_MARGIN && y >= viewport.top - CULL_MARGIN && y <= viewport.bottom + CULL_MARGIN;
+      };
+      type CharacterViews = Map<string, { sprite: ReturnType<typeof createAdventurerSprite>; time: number; state: string }>;
+      type CharacterSource = { forEachActor: GameController['adventurers']['forEachActor'] };
+      const drawCharacters = (source: CharacterSource, views: CharacterViews, viewport: WorldViewport, deltaSeconds: number) => {
+        let live = 0;
+        source.forEachActor((id, _tile, position, facing, walking) => {
+          live++;
+          const resource = views.get(id);
+          if (!resource) return;
+          resource.sprite.view.visible = !participating(id) && onScreen(position, viewport);
+          if (!resource.sprite.view.visible) return;
+          const state = `${walking ? 'walk' : 'idle'}:${facing}`;
+          resource.time = resource.state === state ? resource.time + Math.min(deltaSeconds, 0.1) : 0;
+          resource.state = state;
+          const frameIndex = Math.floor(resource.time * (walking ? 10 : 2)) % (walking ? 4 : 2);
+          resource.sprite.setFrame(walking ? 'walk' : 'idle', facing, frameIndex);
+          positionWorldCharacter(resource.sprite.view, position);
+        });
+        // Actors are only ever removed, so a size mismatch means stale views.
+        if (live === views.size) return;
+        const liveIds = new Set<string>();
+        source.forEachActor((id) => liveIds.add(id));
+        for (const [id, resource] of views)
+          if (!liveIds.has(id)) {
+            resource.sprite.view.destroy({ children: true });
+            views.delete(id);
+          }
+      };
       const draw = (deltaSeconds = 0) => {
-        const suspendedAdventurers = new Set(
-          controller.adventurers
-            .snapshots()
-            .filter((npc) => controller.battles.membership(npc.id)?.stage === 'participating')
-            .map((npc) => npc.id)
-        );
-        const suspendedGoblins = new Set(
-          controller.goblins
-            .snapshots()
-            .filter((npc) => controller.battles.membership(npc.id)?.stage === 'participating')
-            .map((npc) => npc.id)
-        );
+        // Use the current camera for character and battle culling rather than
+        // retaining offscreen Pixi work for every simulated actor.
+        follow();
+        const viewport = worldViewport();
         const walking = movement.route.length > 0;
         const animation: PlayerAnimation = walking ? 'walk' : 'idle';
         animationTime =
@@ -305,64 +376,21 @@ export function createGameRuntime({
         const frameIndex = Math.floor(animationTime * (walking ? 10 : 2)) % (walking ? 4 : 2);
         player.setFrame(animation, movement.facing, frameIndex);
         positionWorldCharacter(player.view, movement.position);
-        onPlayerScreenPosition?.({
+        const screen = {
           x: movement.position.x * TILE_SIZE + camera.x,
           y: movement.position.y * TILE_SIZE + WORLD_CHARACTER_Y_OFFSET + camera.y,
           width: host.clientWidth,
           height: host.clientHeight
-        });
+        };
+        if (screen.x !== lastScreen.x || screen.y !== lastScreen.y || screen.width !== lastScreen.width || screen.height !== lastScreen.height) {
+          lastScreen = screen;
+          onPlayerScreenPosition?.(screen);
+        }
         player.view.visible = controller.battles.membership('player')?.stage !== 'participating';
-        const adventurerSnapshots = controller.adventurers.snapshots();
-        const liveAdventurerIds = new Set(adventurerSnapshots.map((npc) => npc.id));
-        for (const [id, resource] of adventurerViews)
-          if (!liveAdventurerIds.has(id)) {
-            resource.sprite.view.destroy({ children: true });
-            adventurerViews.delete(id);
-          }
-        for (const npc of adventurerSnapshots) {
-          const resource = adventurerViews.get(npc.id);
-          if (!resource) continue;
-          resource.sprite.view.visible = !suspendedAdventurers.has(npc.id);
-          if (!resource.sprite.view.visible) continue;
-          const state = `${npc.walking ? 'walk' : 'idle'}:${npc.facing}`;
-          resource.time =
-            resource.state === state ? resource.time + Math.min(deltaSeconds, 0.1) : 0;
-          resource.state = state;
-          const npcAnimation: PlayerAnimation = npc.walking ? 'walk' : 'idle';
-          const frameIndex =
-            Math.floor(resource.time * (npc.walking ? 10 : 2)) % (npc.walking ? 4 : 2);
-          resource.sprite.setFrame(npcAnimation, npc.facing, frameIndex);
-          positionWorldCharacter(resource.sprite.view, npc.position);
-        }
-        const goblins = controller.goblins.snapshots();
-        const liveGoblinIds = new Set(goblins.map((npc) => npc.id));
-        for (const [id, resource] of goblinViews)
-          if (!liveGoblinIds.has(id)) {
-            resource.sprite.view.destroy({ children: true });
-            goblinViews.delete(id);
-          }
-        for (const npc of goblins) {
-          const resource = goblinViews.get(npc.id);
-          if (!resource) continue;
-          resource.sprite.view.visible = !suspendedGoblins.has(npc.id);
-          if (!resource.sprite.view.visible) continue;
-          const state = `${npc.walking ? 'walk' : 'idle'}:${npc.facing}`;
-          resource.time =
-            resource.state === state ? resource.time + Math.min(deltaSeconds, 0.1) : 0;
-          resource.state = state;
-          const animation: PlayerAnimation = npc.walking ? 'walk' : 'idle';
-          const frameIndex =
-            Math.floor(resource.time * (npc.walking ? 10 : 2)) % (npc.walking ? 4 : 2);
-          resource.sprite.setFrame(animation, npc.facing, frameIndex);
-          positionWorldCharacter(resource.sprite.view, npc.position);
-        }
-        // Use the current camera for battle culling rather than retaining
-        // offscreen Pixi objects for every simulated background encounter.
-        follow();
+        drawCharacters(controller.adventurers, adventurerViews, viewport, deltaSeconds);
+        drawCharacters(controller.goblins, goblinViews, viewport, deltaSeconds);
         battleAnimationTime += Math.min(deltaSeconds, 0.1);
-        const state = controller.getSnapshot();
-        const battles = state.battles;
-        const viewport = worldViewport();
+        const battles = controller.battleSummaries();
         const visibleBattles = battles.filter((battle) => {
           const x = (battle.tile.col + 0.5) * TILE_SIZE;
           const footY = (battle.tile.row + 0.75) * TILE_SIZE;
@@ -391,7 +419,7 @@ export function createGameRuntime({
           }
           view.update(battle, battleAnimationTime);
         }
-        searchCueView.update(state.searchCueTiles, viewport);
+        searchCueView.update(controller.searchCueTiles(), viewport);
         // The renderer's broad battle culling is visual only. Knowledge uses
         // the unambiguous center-of-tile rule.
         controller.observeBattles(
@@ -399,26 +427,30 @@ export function createGameRuntime({
             .filter((battle) => tileCenterInViewport(battle.tile, viewport))
             .map((battle) => battle.id)
         );
-        marker.clear();
-        if (movement.destination)
-          marker.circle(0, 0, 8).stroke({ color: '#fff3b0', width: 2, alpha: 0.9 });
-        marker.position.set(
-          (movement.destination?.col ?? 0) * TILE_SIZE + 24,
-          (movement.destination?.row ?? 0) * TILE_SIZE + 24
-        );
-        searchProgress.clear();
-        const interaction = controller.getSnapshot().interaction;
-        if (interaction.kind === 'searching') {
-          const progress = Math.min(1, interaction.elapsed / 5);
-          searchProgress
-            .arc(
-              movement.position.x * TILE_SIZE,
-              movement.position.y * TILE_SIZE - 18,
-              12,
-              -Math.PI / 2,
-              -Math.PI / 2 + Math.PI * 2 * progress
-            )
-            .stroke({ color: '#fff3b0', width: 3, alpha: 0.95 });
+        // Redraw overlay geometry only when what it shows has changed.
+        const destination = movement.destination;
+        if (destination?.col !== lastMarker?.col || destination?.row !== lastMarker?.row || lastMarker === undefined) {
+          lastMarker = destination ? { ...destination } : null;
+          marker.clear();
+          if (destination) marker.circle(0, 0, 8).stroke({ color: '#fff3b0', width: 2, alpha: 0.9 });
+          marker.position.set((destination?.col ?? 0) * TILE_SIZE + 24, (destination?.row ?? 0) * TILE_SIZE + 24);
+        }
+        const interaction = controller.interactionState();
+        const progress = interaction.kind === 'searching' ? Math.min(1, interaction.elapsed / 5) : -1;
+        // The player cannot move while searching, so progress alone decides the arc.
+        if (progress !== lastSearchProgress) {
+          lastSearchProgress = progress;
+          searchProgress.clear();
+          if (progress >= 0)
+            searchProgress
+              .arc(
+                movement.position.x * TILE_SIZE,
+                movement.position.y * TILE_SIZE - 18,
+                12,
+                -Math.PI / 2,
+                -Math.PI / 2 + Math.PI * 2 * progress
+              )
+              .stroke({ color: '#fff3b0', width: 3, alpha: 0.95 });
         }
       };
       const updateLocation = () => {
@@ -432,6 +464,9 @@ export function createGameRuntime({
           onLocation?.('');
         }, 2600);
       };
+      // Opt-in frame timing (`?perf`): simulation, Pixi scene update, and GPU
+      // submission, averaged over the last 30 frames.
+      const perf = window.location?.search?.includes('perf') ? createPerfOverlay(host) : undefined;
       const tick = (ticker: { deltaMS: number }) => {
         if (disposed || failed || document.hidden) return;
         if (wasHidden) {
@@ -446,15 +481,20 @@ export function createGameRuntime({
             updateCamera();
             controller.setWorldViewport(worldViewport());
           } else controller.setWorldViewport(null);
+          const started = perf ? performance.now() : 0;
           controller.tick(delta);
+          const simulated = perf ? performance.now() : 0;
           const paused = controller.mode !== 'exploration';
           if (paused) {
             controller.setWorldViewport(null);
+            perf?.record(simulated - started, 0, 0);
             return;
           }
           updateLocation();
           draw(delta);
+          const drawn = perf ? performance.now() : 0;
           app.render();
+          if (perf) perf.record(simulated - started, drawn - simulated, performance.now() - drawn);
         } catch (error) {
           failed = true;
           reportFailure('frame', error);
@@ -511,6 +551,7 @@ export function createGameRuntime({
         canvas.removeEventListener('pointerdown', pointerDown);
         canvas.removeEventListener('webglcontextlost', contextLost);
         if (locationTimer) clearTimeout(locationTimer);
+        perf?.destroy();
         chunkResources.destroyAll();
         for (const view of battleViews.values()) view.destroy();
         battleViews.clear();

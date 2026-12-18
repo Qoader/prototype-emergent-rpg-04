@@ -24,14 +24,15 @@ export type WorldBattle = {
   arrivals: BattleArrival[];
   aiWait: number;
 };
-const tileKey = (point: Point) => `${point.col},${point.row}`;
+// Numeric keys: `at` is queried for every actor on every simulation step.
+const tileKey = (point: Point) => point.row * 65536 + point.col;
 
 /** The only owner of a world actor's battle commitment.  Keeping this small
  * registry independent from controller/UI makes concurrent fights explicit. */
 export function createWorldBattleRegistry() {
   let next = 1;
   const battles = new Map<BattleId, WorldBattle>();
-  const byTile = new Map<string, BattleId>();
+  const byTile = new Map<number, BattleId>();
   const membership = new Map<string, { battleId: BattleId; stage: BattleMemberStage }>();
   const create = (tile: Point, battle: BattleState): WorldBattle => {
     const existing = byTile.get(tileKey(tile));
@@ -87,6 +88,6 @@ export function createWorldBattleRegistry() {
       clashing: value.battle.outcome === null && value.battle.phase !== 'finished' && Boolean(allied && opposing)
     };
   });
-  return { create, remove, queue, setStage, release, get: (id: BattleId) => battles.get(id), at: (tile: Point) => { const id = byTile.get(tileKey(tile)); return id ? battles.get(id) : undefined; }, all: () => [...battles.values()], membership: (actorId: string) => membership.get(actorId), summaries };
+  return { create, remove, queue, setStage, release, get: (id: BattleId) => battles.get(id), at: (tile: Point) => { if (!battles.size) return undefined; const id = byTile.get(tileKey(tile)); return id ? battles.get(id) : undefined; }, count: () => battles.size, all: () => [...battles.values()], membership: (actorId: string) => membership.get(actorId), summaries };
 }
 export type WorldBattleRegistry = ReturnType<typeof createWorldBattleRegistry>;

@@ -25,21 +25,34 @@ export function createGoblinSimulation(options: { seed?: number; nests: readonly
   // The roaming set is static for the lifetime of a world. Keep a keyed
   // reader beside it so a roaming A* search never falls back to procedural
   // terrain reads for every neighbor expansion.
-  const roamingTileData = new Map<string, Map<string, Readonly<ReturnType<TileReader['getTile']>>>>();
+  const roamingTileData = new Map<string, Map<number, Readonly<ReturnType<TileReader['getTile']>>>>();
+  const cellKey = (p: Point) => p.row * 65536 + p.col;
   const isInSettlement = (p: Point) => settlements.some((s) => p.col >= s.bounds.left && p.col <= s.bounds.right && p.row >= s.bounds.top && p.row <= s.bounds.bottom);
-  const awayFromRoad = (p: Point) => { for (let row = p.row - 3; row <= p.row + 3; row += 1) for (let col = p.col - 3; col <= p.col + 3; col += 1) if (distanceSquared(p, { col, row }) <= 3 ** 2 && isRoadSurface(tiles.getTile({ col, row })?.kind)) return false; return true; };
-  const roamingAllowed = (nest: GoblinNest, p: Point) => { const tile = tiles.getTile(p); return Boolean(tile?.walkable) && !isInSettlement(p) && awayFromRoad(p) && distanceSquared(nest, p) <= ROAM_RADIUS ** 2; };
+  const ROAD_CLEARANCE = 3;
   const getRoamingTiles = (nest: GoblinNest) => {
     const existing = roamingTiles.get(nest.id);
     if (existing) return existing;
     const result: Point[] = [];
-    const data = new Map<string, Readonly<NonNullable<ReturnType<TileReader['getTile']>>>>();
+    const data = new Map<number, Readonly<NonNullable<ReturnType<TileReader['getTile']>>>>();
+    // Read the roaming box plus the road-clearance margin exactly once; the
+    // clearance test then reuses these reads instead of 49 lookups per tile.
+    const reach = ROAM_RADIUS + ROAD_CLEARANCE, side = reach * 2 + 1;
+    const box = new Array<ReturnType<TileReader['getTile']>>(side * side);
+    for (let dy = -reach; dy <= reach; dy += 1)
+      for (let dx = -reach; dx <= reach; dx += 1) box[(dy + reach) * side + dx + reach] = tiles.getTile({ col: nest.col + dx, row: nest.row + dy });
+    const at = (col: number, row: number) => box[(row - nest.row + reach) * side + col - nest.col + reach];
+    const awayFromRoad = (col: number, row: number) => {
+      for (let y = row - ROAD_CLEARANCE; y <= row + ROAD_CLEARANCE; y += 1)
+        for (let x = col - ROAD_CLEARANCE; x <= col + ROAD_CLEARANCE; x += 1)
+          if ((x - col) ** 2 + (y - row) ** 2 <= ROAD_CLEARANCE ** 2 && isRoadSurface(at(x, y)?.kind)) return false;
+      return true;
+    };
     for (let row = Math.max(0, nest.row - ROAM_RADIUS); row <= Math.min(tiles.height - 1, nest.row + ROAM_RADIUS); row += 1)
       for (let col = Math.max(0, nest.col - ROAM_RADIUS); col <= Math.min(tiles.width - 1, nest.col + ROAM_RADIUS); col += 1) {
         const point = { col, row };
-        if (roamingAllowed(nest, point)) {
-          const tile = tiles.getTile(point);
-          if (tile) { result.push(point); data.set(key(point), tile); }
+        const tile = at(col, row);
+        if (tile?.walkable && distanceSquared(nest, point) <= ROAM_RADIUS ** 2 && !isInSettlement(point) && awayFromRoad(col, row)) {
+          result.push(point); data.set(cellKey(point), tile);
         }
       }
     roamingTiles.set(nest.id, result);
@@ -62,7 +75,8 @@ export function createGoblinSimulation(options: { seed?: number; nests: readonly
   const pursuitBounds = (a: Point, b: Point): SearchBounds => ({ minCol: Math.max(0, Math.min(a.col, b.col) - ROAM_RADIUS), maxCol: Math.min(tiles.width - 1, Math.max(a.col, b.col) + ROAM_RADIUS), minRow: Math.max(0, Math.min(a.row, b.row) - ROAM_RADIUS), maxRow: Math.min(tiles.height - 1, Math.max(a.row, b.row) + ROAM_RADIUS) });
   const routeTo = (state: State, destination: Point, bounded = false, roaming = false) => {
     if (roaming) getRoamingTiles(state.nest);
-    return findPath(roaming ? { width: tiles.width, height: tiles.height, getTile: (point) => roamingTileData.get(state.nest.id)?.get(key(point)) } : tiles, state.movement.tile, destination, bounded ? pursuitBounds(state.movement.tile, destination) : undefined, state.battle ? { cardinalOnly: true } : undefined);
+    const roamingData = roaming ? roamingTileData.get(state.nest.id) : undefined;
+    return findPath(roamingData ? { width: tiles.width, height: tiles.height, getTile: (point) => point.col < 0 ? undefined : roamingData.get(cellKey(point)) } : tiles, state.movement.tile, destination, bounded ? pursuitBounds(state.movement.tile, destination) : undefined, state.battle ? { cardinalOnly: true } : undefined);
   };
   const startReturn = (state: State) => {
     state.phase = 'returning'; state.targetId = null; state.lastSeen = null;
@@ -97,12 +111,14 @@ export function createGoblinSimulation(options: { seed?: number; nests: readonly
     if (state.pause > 0) return;
     const candidates = getRoamingTiles(state.nest);
     if (state.movement.route.length) return;
-    const candidateCount = candidates.length - (candidates.some((point) => key(point) === key(state.movement.tile)) ? 1 : 0);
+    const here = state.movement.tile;
+    const isHere = (point: Point) => point.col === here.col && point.row === here.row;
+    const candidateCount = candidates.length - (candidates.some(isHere) ? 1 : 0);
     if (candidateCount <= 0) { state.pause = 1; return; }
     let selection = Math.floor(state.random() * candidateCount);
     let destination: Point | undefined;
     for (const point of candidates) {
-      if (key(point) === key(state.movement.tile)) continue;
+      if (isHere(point)) continue;
       if (selection-- === 0) { destination = point; break; }
     }
     if (!destination) { state.pause = 1; return; }
@@ -132,6 +148,8 @@ export function createGoblinSimulation(options: { seed?: number; nests: readonly
   const remove = (id: string) => { const index = states.findIndex((state) => state.id === id); if (index < 0) return false; states.splice(index, 1); return true; };
   const removeAll = () => { states.splice(0, states.length); };
   const step = (delta: number, targets: readonly GoblinTarget[] = []) => { for (const state of states) stepState(state, delta, targets); };
+  /** Allocation-free read of live actor state; callers must not retain or mutate the values. */
+  const forEachActor = (visit: (id: string, tile: Readonly<Point>, position: Readonly<{ x: number; y: number }>, facing: Facing, walking: boolean) => void) => { for (const state of states) visit(state.id, state.movement.tile, state.movement.position, state.movement.facing, state.movement.route.length > 0); };
   const respondToBattle = (destination: Point, detect: Point) => { for (const state of states) { if (state.battle || state.battleRetry > 0 || distanceSquared(state.movement.tile, detect) > DETECTION_RADIUS ** 2) continue; const route = findPath(tiles, state.movement.tile, destination, undefined, { cardinalOnly: true }); state.battleRetry = DECISION_INTERVAL; if (route) { setRoute(state, route, destination); state.battle = { destination: { ...destination }, arrived: route.length === 0, approachEdge: 'east' }; } } };
   const battleResponses = () => states.filter((s) => s.battle).map((s) => ({ id: s.id, battleId: s.battle!.battleId, arrived: s.battle!.arrived, approachEdge: s.battle!.approachEdge }));
   const respondToBattleFor = (id: string, battleId: string, destination: Point, suppliedRoute?: Point[]) => { const state = states.find((value) => value.id === id); if (!state || state.battle) return false; const route = suppliedRoute ?? findPath(tiles, state.movement.tile, destination, undefined, { cardinalOnly: true }); if (!route || route.length > 64) return false; setRoute(state, route, destination); state.battle = { battleId, destination: { ...destination }, arrived: route.length === 0, approachEdge: 'east' }; return true; };
@@ -143,5 +161,5 @@ export function createGoblinSimulation(options: { seed?: number; nests: readonly
     if (state.battle.arrived) startReturn(state);
     state.battle = null;
   } };
-  return { tick, step, snapshots, remove, removeAll, respondToBattle, respondToBattleFor, battleResponses, setParticipant, holdForBattle, releaseBattle, clearBattleResponses };
+  return { tick, step, snapshots, forEachActor, remove, removeAll, respondToBattle, respondToBattleFor, battleResponses, setParticipant, holdForBattle, releaseBattle, clearBattleResponses };
 }

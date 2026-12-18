@@ -4,7 +4,7 @@ import type { Point, TileReader, WorldMap } from './types';
 import { acceptsPointer, tilePointFromPointer } from './input';
 import { createAdventurerSimulation } from './adventurers';
 import { tileAt } from './map';
-import { createGoblinSimulation } from './goblins';
+import { createGoblinSimulation, type GoblinTarget } from './goblins';
 import {
   advanceTurn,
   applyBattleCommand,
@@ -150,6 +150,7 @@ export function createGameController(
     return field;
   };
   const advanceFields = () => {
+    if (!registry.count()) return;
     let budget = 512;
     for (const battle of registry.all().sort((a, b) => a.id.localeCompare(b.id))) {
       const field = fieldFor(battle);
@@ -216,9 +217,21 @@ export function createGameController(
       searchCueRevision: cues.revision
     };
   };
+  // The world ticks every frame, but most frames change nothing the UI shows.
+  // Publishing only changed snapshots keeps Svelte from re-rendering per frame.
+  let lastPublished = '';
   const notify = () => {
+    if (!listeners.size) return;
     const value = snapshot();
+    const serialized = JSON.stringify(value);
+    if (serialized === lastPublished) return;
+    lastPublished = serialized;
     listeners.forEach((listener) => listener(value));
+  };
+  let cueCache: { revision: number; tiles: Point[] } | undefined;
+  const searchCueTiles = (): readonly Readonly<Point>[] => {
+    if (cueCache?.revision !== searchKnowledge.revision()) cueCache = searchKnowledge.snapshot();
+    return cueCache.tiles;
   };
   const relocate = (point: Point) => {
     movement.tile = { ...point };
@@ -226,22 +239,17 @@ export function createGameController(
     movement.route = [];
     movement.destination = null;
   };
-  const npcTargets = () => [
-    ...(registry.membership('player')
-      ? []
-      : [
-          {
-            id: 'player',
-            kind: 'player' as const,
-            tile: movement.tile,
-            position: { ...movement.position }
-          }
-        ]),
-    ...adventurers
-      .snapshots()
-      .filter((a) => !registry.membership(a.id))
-      .map((a) => ({ id: a.id, kind: 'adventurer' as const, tile: a.tile, position: a.position }))
-  ];
+  // Tiles and positions are replaced, never mutated, so live values are safe
+  // to share here and avoid a full adventurer snapshot on every step.
+  const npcTargets = () => {
+    const targets: GoblinTarget[] = [];
+    if (!registry.membership('player'))
+      targets.push({ id: 'player', kind: 'player', tile: movement.tile, position: { ...movement.position } });
+    adventurers.forEachActor((id, tile, position) => {
+      if (!registry.membership(id)) targets.push({ id, kind: 'adventurer', tile, position });
+    });
+    return targets;
+  };
   const beginPlayerBattle = (goblinId: string, tile = movement.tile) => {
     if (registry.membership('player')) return registry.at(tile);
     relocate(tile);
@@ -298,63 +306,53 @@ export function createGameController(
       return;
     }
     if (!registry.membership('player')) {
-      const goblin = goblins
-        .snapshots()
-        .filter((g) => tileEqual(g.tile, movement.tile) && !registry.membership(g.id))
-        .sort((a, b) => a.id.localeCompare(b.id))[0];
+      let goblin: string | undefined;
+      goblins.forEachActor((id, tile) => {
+        if (tileEqual(tile, movement.tile) && !registry.membership(id) && (goblin === undefined || id.localeCompare(goblin) < 0))
+          goblin = id;
+      });
       if (goblin) {
-        beginPlayerBattle(goblin.id);
+        beginPlayerBattle(goblin);
         return;
       }
     }
     // Arriving alone at an occupied battle tile is still a reinforcement.
-    for (const actor of adventurers.snapshots())
-      if (!registry.membership(actor.id)) {
-        const battle = registry.at(actor.tile);
+    // Queueing never creates a battle, so with none active there is nothing to join.
+    if (registry.count()) {
+      adventurers.forEachActor((id, tile) => {
+        if (registry.membership(id)) return;
+        const battle = registry.at(tile);
         if (
           battle &&
-          registry.queue(battle.id, {
-            id: actor.id,
-            kind: 'adventurer',
-            approachEdge: 'west',
-            arrivalStep: worldStep
-          })
+          registry.queue(battle.id, { id, kind: 'adventurer', approachEdge: 'west', arrivalStep: worldStep })
         )
-          adventurers.holdForBattle(actor.id);
-      }
-    for (const actor of goblins.snapshots())
-      if (!registry.membership(actor.id)) {
-        const battle = registry.at(actor.tile);
-        if (
-          battle &&
-          registry.queue(battle.id, {
-            id: actor.id,
-            kind: 'goblin',
-            approachEdge: 'east',
-            arrivalStep: worldStep
-          })
-        )
-          goblins.holdForBattle(actor.id);
-      }
-    const buckets = new Map<string, { tile: Point; adventurers: string[]; goblins: string[] }>();
-    for (const a of adventurers.snapshots())
-      if (!registry.membership(a.id)) {
-        const key = `${a.tile.col},${a.tile.row}`;
-        const b = buckets.get(key) ?? { tile: a.tile, adventurers: [], goblins: [] };
-        b.adventurers.push(a.id);
-        buckets.set(key, b);
-      }
-    for (const g of goblins.snapshots())
-      if (!registry.membership(g.id)) {
-        const key = `${g.tile.col},${g.tile.row}`;
-        const b = buckets.get(key) ?? { tile: g.tile, adventurers: [], goblins: [] };
-        b.goblins.push(g.id);
-        buckets.set(key, b);
-      }
-    for (const bucket of [...buckets.values()].sort(
-      (a, b) => a.tile.row - b.tile.row || a.tile.col - b.tile.col
-    )) {
-      if (!bucket.adventurers.length || !bucket.goblins.length) continue;
+          adventurers.holdForBattle(id);
+      });
+      goblins.forEachActor((id, tile) => {
+        if (registry.membership(id)) return;
+        const battle = registry.at(tile);
+        if (battle && registry.queue(battle.id, { id, kind: 'goblin', approachEdge: 'east', arrivalStep: worldStep }))
+          goblins.holdForBattle(id);
+      });
+    }
+    // A contact needs both kinds on one tile: bucket the few adventurers, then
+    // only add goblins that share one of their tiles.
+    const buckets = new Map<number, { tile: Point; adventurers: string[]; goblins: string[] }>();
+    const bucketKey = (tile: Readonly<Point>) => tile.row * 65536 + tile.col;
+    adventurers.forEachActor((id, tile) => {
+      if (registry.membership(id)) return;
+      const key = bucketKey(tile);
+      const b = buckets.get(key);
+      if (b) b.adventurers.push(id);
+      else buckets.set(key, { tile: { ...tile }, adventurers: [id], goblins: [] });
+    });
+    if (buckets.size)
+      goblins.forEachActor((id, tile) => {
+        const b = buckets.get(bucketKey(tile));
+        if (b && !registry.membership(id)) b.goblins.push(id);
+      });
+    const contacts = [...buckets.values()].filter((bucket) => bucket.goblins.length);
+    for (const bucket of contacts.sort((a, b) => a.tile.row - b.tile.row || a.tile.col - b.tile.col)) {
       beginNpcBattle(bucket.tile, bucket.adventurers.sort()[0]!, bucket.goblins.sort()[0]!);
       const battle = registry.at(bucket.tile);
       if (!battle) continue;
@@ -381,11 +379,12 @@ export function createGameController(
     }
   };
   const assignResponders = () => {
-    if (map.disableBattleResponses) return;
-    const choose = (actor: { id: string; tile: Point }, kind: 'adventurer' | 'goblin') => {
+    if (map.disableBattleResponses || !registry.count()) return;
+    // Responding queues arrivals but never creates or removes a battle.
+    const battles = registry.all();
+    const choose = (actor: { id: string; tile: Readonly<Point> }, kind: 'adventurer' | 'goblin') => {
       if (registry.membership(actor.id)) return;
-      const nearby = registry
-        .all()
+      const nearby = battles
         .filter(
           (battle) =>
             (actor.tile.col - battle.tile.col) ** 2 + (actor.tile.row - battle.tile.row) ** 2 <= 64
@@ -427,8 +426,8 @@ export function createGameController(
           best.distance! ? 'traveling' : 'waiting'
         );
     };
-    for (const actor of adventurers.snapshots()) choose(actor, 'adventurer');
-    for (const actor of goblins.snapshots()) choose(actor, 'goblin');
+    adventurers.forEachActor((id, tile) => choose({ id, tile }, 'adventurer'));
+    goblins.forEachActor((id, tile) => choose({ id, tile }, 'goblin'));
   };
   const admit = (value: WorldBattle) => {
     const ready = value.arrivals.filter(
@@ -783,7 +782,9 @@ export function createGameController(
   };
   const subscribe = (listener: (snapshot: GameSnapshot) => void) => {
     listeners.add(listener);
-    listener(snapshot());
+    const value = snapshot();
+    lastPublished = JSON.stringify(value);
+    listener(value);
     return () => listeners.delete(listener);
   };
   return {
@@ -806,6 +807,10 @@ export function createGameController(
     continueFromResult,
     subscribe,
     getSnapshot: snapshot,
+    /** Renderer reads: live, uncloned values that callers must not mutate. */
+    battleSummaries: () => registry.summaries(),
+    searchCueTiles,
+    interactionState: (): Readonly<InteractionState> => interaction,
     inventory: () => playerInventory.snapshot(),
     openInventory: () => {
       if (session.kind !== 'exploration' || interaction.kind !== 'none') return false;
