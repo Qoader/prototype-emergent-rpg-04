@@ -10,5 +10,12 @@ export type InventoryResult =
   | { ok: true; revision: number }
   | {
       ok: false;
-      error: 'invalid-quantity' | 'missing-item' | 'over-capacity' | 'in-battle' | 'unavailable';
+      error:
+        | 'invalid-quantity'
+        | 'missing-item'
+        | 'over-capacity'
+        | 'in-battle'
+        | 'unavailable'
+        | 'unusable'
+        | 'no-effect';
     };

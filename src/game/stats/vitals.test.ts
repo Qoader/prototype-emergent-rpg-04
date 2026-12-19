@@ -14,6 +14,11 @@ describe('vitals', () => {
     tickVitals(v, limits, 25, 'resting');
     expect(v.hp).toBe(7);
   });
+  it('heals on schedule when rest arrives in one-second ticks', () => {
+    const v = wounded();
+    for (let i = 0; i < 10; i++) tickVitals(v, limits, 1, 'resting');
+    expect(v.hp).toBe(6);
+  });
   it('does not heal while walking or idle away from home', () => {
     const v = wounded();
     tickVitals(v, limits, 60, 'walking');

@@ -42,7 +42,8 @@ import type { InteractionState, RandomSource } from './interactions';
 import { createExplorationActions } from './explorationActions';
 import { createSearchKnowledge } from './searchKnowledge';
 import { createSnapshotPublisher } from './snapshotPublisher';
-import { createActorStatsService } from './stats/actorStats';
+import { createActorStatsService, type ActorStatsSnapshot } from './stats/actorStats';
+import type { Activity } from './stats/vitals';
 import { tileCenterInViewport, type WorldViewport } from './worldObservation';
 
 export type GameMode = 'exploration' | 'battle' | 'result';
@@ -72,6 +73,8 @@ export type GameSnapshot = {
   /** Tiles where the player knows a search may be worthwhile. */
   searchCueTiles: Point[];
   searchCueRevision: number;
+  /** The player's attributes, derived values, vitals and load. */
+  player: ActorStatsSnapshot;
 };
 export const ENEMY_ACTION_DELAY_SECONDS = 0.9;
 const STEP = 1 / 60;
@@ -79,6 +82,10 @@ const STEP = 1 / 60;
 const TIMER_TOLERANCE_SECONDS = 1e-9;
 /** World time that passes when the player ends a battle turn. */
 const WORLD_SECONDS_PER_PLAYER_TURN = 3;
+/** World seconds between vitals updates; finer steps would only cost time. */
+const VITALS_INTERVAL_SECONDS = 1;
+/** Goblins rest (heal) this close to their nest. */
+const NEST_REST_RADIUS = 3;
 /** Battle commands always defer turn and outcome to the controller's boundary. */
 const DEFERRED = { deferTurn: true, deferOutcome: true } as const;
 const unavailable = { ok: false as const, error: 'unavailable' as const };
@@ -113,9 +120,20 @@ export function createGameController(
   const battleRoutes = createBattleRouteIndex(reader);
   const inventoryService = createInventoryService();
   const searchKnowledge = createSearchKnowledge();
+  const inventoryOf = (id: string) => inventoryService.inventory(id);
+  const consume = (id: string, item: ItemId) =>
+    Boolean(inventoryOf(id)?.count(item) && inventoryOf(id)!.remove(item, 1).ok);
   const stats = createActorStatsService({
     seed: map.seed ?? 0,
-    variation: map.statVariation !== false
+    variation: map.statVariation !== false,
+    load: (id) => {
+      const inventory = inventoryOf(id);
+      return inventory
+        ? { weightGrams: inventory.weightGrams(), capacityGrams: inventory.capacityGrams() }
+        : undefined;
+    },
+    consumeRation: (id) => consume(id, 'ration'),
+    consumeBandage: (id) => consume(id, 'bandage')
   });
   const profileFor = (id: string, kind: BattleArrival['kind']) => stats.combatProfile(id, kind);
   const checkpoints = createCheckpointTracker(map.spawn, map.settlements ?? [], reader);
@@ -138,7 +156,8 @@ export function createGameController(
     adventurers,
     goblins,
     worldStep: () => worldStep,
-    profileFor
+    profileFor,
+    canRespond: (id) => !stats.isWounded(id)
   });
 
   const register = (id: string, kind: keyof typeof STARTING_LOADOUTS) => {
@@ -151,7 +170,14 @@ export function createGameController(
   };
   const playerInventory = register('player', 'player');
   for (const actor of adventurers.snapshots()) register(actor.id, 'adventurer');
-  for (const actor of goblins.snapshots()) register(actor.id, 'goblin');
+  // Nests never move, so each goblin's resting place is fixed for the session.
+  const nests = new Map((map.goblinNests ?? []).map((nest) => [nest.id, nest]));
+  const goblinNest = new Map<string, Point>();
+  for (const actor of goblins.snapshots()) {
+    register(actor.id, 'goblin');
+    const nest = nests.get(actor.nestId);
+    if (nest) goblinNest.set(actor.id, { col: nest.col, row: nest.row });
+  }
 
   let session: SessionState = { kind: 'exploration' };
   let battleNotice: BattleNotice | null = null;
@@ -160,6 +186,7 @@ export function createGameController(
     tiles: reader,
     inventories: inventoryService,
     searchKnowledge,
+    stats,
     random,
     isExploring: () => session.kind === 'exploration'
   });
@@ -202,7 +229,8 @@ export function createGameController(
       inventory: playerInventory.snapshot(),
       interaction: structuredClone(actions.state()),
       searchCueTiles: cues.tiles,
-      searchCueRevision: cues.revision
+      searchCueRevision: cues.revision,
+      player: stats.snapshot('player')!
     };
   };
   const publisher = createSnapshotPublisher(snapshot);
@@ -318,6 +346,11 @@ export function createGameController(
       }
     if (events.length) value.battle.log = [...value.battle.log, ...events].slice(-50);
   };
+  /** Defeat returns the player to their checkpoint fully restored. */
+  const respawnPlayer = () => {
+    placeMovement(movement, checkpoints.resolve());
+    stats.restoreFull('player');
+  };
   const showResult = (result: BattleState) => {
     session = { kind: 'result', battle: result };
     battleNotice = null;
@@ -329,7 +362,7 @@ export function createGameController(
     const result = structuredClone(value.battle);
     aftermath.dissolve(value);
     if (!isSelected) return;
-    if (playerDead) placeMovement(movement, checkpoints.resolve());
+    if (playerDead) respawnPlayer();
     showResult(result);
   };
   /** Removes a fallen player from a battle their allies may keep fighting. */
@@ -342,7 +375,7 @@ export function createGameController(
     delete value.battle.combatants.player;
     value.battle.turnOrder = value.battle.turnOrder.filter((id) => id !== 'player');
     registry.release('player');
-    placeMovement(movement, checkpoints.resolve());
+    respawnPlayer();
     value.battle.outcome = evaluateBattleOutcome(value.battle);
     if (value.battle.outcome) aftermath.dissolve(value);
     else if (value.battle.activeId === 'player') advanceTurn(value.battle, []);
@@ -442,6 +475,37 @@ export function createGameController(
 
   // ---- World simulation --------------------------------------------------
 
+  let vitalsClock = 0;
+  const activities = new Map<string, Activity>();
+  const inSettlement = (tile: Point) => reader.getTile(tile)?.settlementId !== undefined;
+  const nearNest = (id: string, tile: Point) => {
+    const nest = goblinNest.get(id);
+    return Boolean(
+      nest && (nest.col - tile.col) ** 2 + (nest.row - tile.row) ** 2 <= NEST_REST_RADIUS ** 2
+    );
+  };
+  /** Advances vitals once per interval. Actors committed to a battle stay frozen. */
+  const advanceVitals = (dt: number) => {
+    vitalsClock += dt;
+    if (vitalsClock + TIMER_TOLERANCE_SECONDS < VITALS_INTERVAL_SECONDS) return;
+    vitalsClock = Math.max(0, vitalsClock - VITALS_INTERVAL_SECONDS);
+    activities.clear();
+    if (!isCommitted('player'))
+      activities.set(
+        'player',
+        movement.route.length ? 'walking' : inSettlement(movement.tile) ? 'resting' : 'idle'
+      );
+    adventurers.forEachActor((id, tile, _position, _facing, walking) => {
+      if (!isCommitted(id))
+        activities.set(id, walking ? 'walking' : inSettlement(tile) ? 'resting' : 'idle');
+    });
+    goblins.forEachActor((id, tile, _position, _facing, walking) => {
+      if (!isCommitted(id))
+        activities.set(id, walking ? 'walking' : nearNest(id, tile) ? 'resting' : 'idle');
+    });
+    stats.tick(VITALS_INTERVAL_SECONDS, (id) => activities.get(id));
+  };
+
   const advanceWorld = (
     seconds: number,
     selectedId?: BattleId,
@@ -462,6 +526,7 @@ export function createGameController(
       afterContacts?.(dt);
       recruitment.refreshResponders();
       advanceBackgroundBattles(dt, selectedId);
+      advanceVitals(dt);
     }
   };
   const tick = (deltaSeconds: number) => {
@@ -568,6 +633,10 @@ export function createGameController(
     openInventory: actions.openInventory,
     closeInventory: actions.closeInventory,
     dropItem: (id: ItemId, quantity: number) => notifyIf(actions.dropItem(id, quantity)),
+    useItem: (id: ItemId) => notifyIf(actions.useItem(id)),
+    /** Attributes and vitals of any living actor, for tests and inspection. */
+    statsFor: (actorId: string) => stats.snapshot(actorId) ?? null,
+    stats,
     startSearch: () => notifyIf(actions.beginSearch()),
     closeInteraction: () => notifyIf(actions.dismiss()),
     takeFoundItem: (id: ItemId, quantity: number) => notifyIf(actions.takeFoundItem(id, quantity)),

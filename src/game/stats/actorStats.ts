@@ -19,6 +19,7 @@ import {
   type LoadTier
 } from './derived';
 import {
+  BANDAGE_HEAL,
   fullVitals,
   HUNGRY_SATIETY,
   isStarving,
@@ -63,6 +64,8 @@ type StatsOptions = {
   load?: (id: string) => { weightGrams: number; capacityGrams: number } | undefined;
   /** Removes one ration from the actor's inventory; true when one was eaten. */
   consumeRation?: (id: string) => boolean;
+  /** Removes one bandage from an NPC's inventory; true when one was used. */
+  consumeBandage?: (id: string) => boolean;
 };
 
 /** Combat profile of an actor that has no stats record (tests, scripted duels). */
@@ -102,6 +105,8 @@ export function createActorStatsService(options: StatsOptions) {
   });
   const fatigued = (record: ActorRecord) =>
     record.vitals.stamina < maxStaminaFor(record.attributes) * FATIGUE_THRESHOLD;
+
+  const ratio = (record: ActorRecord) => record.vitals.hp / maxHpFor(record.attributes);
 
   const register = (id: string, kind: ActorKind) => {
     const attributes = rollAttributes(kind, id, options.seed, options.variation ?? true);
@@ -167,9 +172,11 @@ export function createActorStatsService(options: StatsOptions) {
       tickVitals(record.vitals, limitsOf(record), seconds, activity);
       if (record.vitals.satiety < HUNGRY_SATIETY && options.consumeRation?.(record.id))
         record.vitals.satiety = Math.min(SATIETY_MAX, record.vitals.satiety + RATION_SATIETY);
+      // NPCs tend their own wounds; the player chooses when to use a bandage.
+      if (record.kind !== 'player' && ratio(record) < 0.5 && options.consumeBandage?.(record.id))
+        record.vitals.hp = Math.min(maxHpFor(record.attributes), record.vitals.hp + BANDAGE_HEAL);
     }
   };
-  const ratio = (record: ActorRecord) => record.vitals.hp / maxHpFor(record.attributes);
   const snapshot = (id: string): ActorStatsSnapshot | undefined => {
     const record = records.get(id);
     if (!record) return undefined;

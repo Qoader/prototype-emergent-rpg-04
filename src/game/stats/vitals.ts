@@ -51,8 +51,9 @@ export function tickVitals(v: Vitals, limits: VitalLimits, seconds: number, acti
   v.stamina = clamp(v.stamina + change * dt, limits.maxStamina);
   if (resting && !starving && v.hp < limits.maxHp) {
     v.regen += dt / SECONDS_PER_HP;
-    const whole = Math.floor(v.regen);
+    // Tolerance: ten 0.1 increments sum to 0.999…, which must still heal.
+    const whole = Math.floor(v.regen + 1e-9);
     v.hp = Math.min(limits.maxHp, v.hp + whole);
-    v.regen -= whole;
+    v.regen = Math.max(0, v.regen - whole);
   } else v.regen = 0;
 }

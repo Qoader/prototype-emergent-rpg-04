@@ -6,6 +6,7 @@
   import GameMenu from './GameMenu.svelte';
   import InventoryDialog from './InventoryDialog.svelte';
   import SearchDialog from './SearchDialog.svelte';
+  import VitalsHud from './VitalsHud.svelte';
 
   let host: HTMLElement;
   let status = '';
@@ -64,13 +65,17 @@
     style:left={`${playerScreen.x}px`}
     style:top={`${playerScreen.y}px`}
   ></i>
-  {#if mode === 'exploration'}<GameMenu onInventory={openInventory} />{/if}
+  {#if mode === 'exploration'}<GameMenu onInventory={openInventory} /><VitalsHud
+      stats={snapshot.player}
+    />{/if}
   <InventoryDialog
     open={inventoryOpen && mode === 'exploration'}
     inventory={snapshot.inventory}
     dropsEnabled={inventoryOpen && !controller.movement.route.length}
     onClose={closeInventory}
+    stats={snapshot.player}
     onDrop={(id, quantity) => controller.dropItem(id, quantity)}
+    onUse={(id) => controller.useItem(id)}
   />
   <SearchDialog
     interaction={snapshot.interaction}

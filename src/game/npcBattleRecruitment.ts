@@ -27,6 +27,8 @@ type RecruitmentOptions = {
   goblins: GoblinSimulation;
   /** The current world simulation step, stamped on every arrival. */
   worldStep: () => number;
+  /** False for an NPC in no condition to answer a battle (wounded, exhausted). */
+  canRespond?: (id: string) => boolean;
   /** Battle stats for an actor; archetype stats when omitted. */
   profileFor?: (id: string, kind: BattleArrival['kind']) => CombatProfile;
 };
@@ -105,7 +107,7 @@ export function createNpcBattleRecruitment(options: RecruitmentOptions) {
     const battles = registry.all();
     for (const kind of NPC_KINDS)
       npcs[kind].forEachActor((id, tile) => {
-        if (isCommitted(id)) return;
+        if (isCommitted(id) || options.canRespond?.(id) === false) return;
         const response = routes.nearestResponse(tile, battles);
         if (!response) return;
         const { battle, route, distance } = response;

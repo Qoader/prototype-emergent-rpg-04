@@ -11,6 +11,9 @@ import {
 } from './interactions';
 import { advanceMovement, stopMovement, TILES_PER_SECOND, type Movement } from './movement';
 import type { SearchKnowledge } from './searchKnowledge';
+import type { ActorStatsService } from './stats/actorStats';
+import { ITEM_EFFECTS } from './stats/itemEffects';
+import { SATIETY_MAX } from './stats/vitals';
 import type { Point, TileReader } from './types';
 import { samePoint } from './worldCoordinates';
 
@@ -21,6 +24,7 @@ type ExplorationActionOptions = {
   tiles: TileReader;
   inventories: InventoryService;
   searchKnowledge: SearchKnowledge;
+  stats: ActorStatsService;
   random: RandomSource;
   /** False while a battle or its result is on screen. */
   isExploring: () => boolean;
@@ -100,6 +104,26 @@ export function createExplorationActions(options: ExplorationActionOptions) {
     if (result.ok) searchKnowledge.markTile(movement.tile);
     return result;
   };
+  /** Consumes one bandage or ration from the open inventory. */
+  const useItem = (id: ItemId) => {
+    if (!isExploring() || !inventorySessionOpen || movement.route.length) return unavailable;
+    const effect = ITEM_EFFECTS[id];
+    if (!effect) return { ok: false as const, error: 'unusable' as const };
+    const inventory = inventories.inventory('player');
+    const vitals = options.stats.vitals('player');
+    if (!inventory || !vitals) return unavailable;
+    if (!inventory.count(id)) return { ok: false as const, error: 'missing-item' as const };
+    const maxHp = options.stats.snapshot('player')!.derived.maxHp;
+    const helps =
+      (effect.heal !== undefined && vitals.hp < maxHp) ||
+      (effect.satiety !== undefined && vitals.satiety < SATIETY_MAX);
+    if (!helps) return { ok: false as const, error: 'no-effect' as const };
+    const result = inventory.remove(id, 1);
+    if (!result.ok) return result;
+    if (effect.heal) options.stats.heal('player', effect.heal);
+    if (effect.satiety) options.stats.eat('player', effect.satiety);
+    return result;
+  };
   const beginSearch = () => {
     if (!isExploring() || inventorySessionOpen || interaction.kind === 'searching') return false;
     interaction = startSearch(interaction);
@@ -134,6 +158,7 @@ export function createExplorationActions(options: ExplorationActionOptions) {
     openInventory,
     closeInventory,
     dropItem,
+    useItem,
     beginSearch,
     dismiss,
     takeFoundItem

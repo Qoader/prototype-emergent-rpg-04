@@ -37,6 +37,10 @@ export function createInventory(
   };
   return {
     snapshot,
+    /** Allocation-free reads for per-step consumers such as movement speed. */
+    weightGrams: weight,
+    capacityGrams: capacity,
+    count: (id: ItemId) => stacks.find((s) => s.id === id)?.quantity ?? 0,
     add,
     remove,
     setCapacityModifier: (modifier: number) => {

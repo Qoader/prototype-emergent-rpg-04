@@ -3,20 +3,30 @@
   import { ITEM_CATALOG } from '../game/inventory/catalog';
   import { kilograms } from '../game/inventory/rules';
   import type { InventorySnapshot, ItemId, InventoryResult } from '../game/inventory/types';
+  import type { ActorStatsSnapshot } from '../game/stats/actorStats';
+  import { ITEM_EFFECTS } from '../game/stats/itemEffects';
   import ItemIcon from './ItemIcon.svelte';
   let {
     open,
     inventory,
     onClose,
     onDrop,
-    dropsEnabled
+    onUse,
+    dropsEnabled,
+    stats
   }: {
     open: boolean;
     inventory: InventorySnapshot;
     onClose: () => void;
     onDrop: (id: ItemId, quantity: number) => InventoryResult;
+    onUse: (id: ItemId) => InventoryResult;
     dropsEnabled: boolean;
+    stats: ActorStatsSnapshot;
   } = $props();
+  const ERRORS: Partial<Record<string, string>> = {
+    'no-effect': 'That would have no effect right now.',
+    unusable: 'That item cannot be used.'
+  };
   let dialog: globalThis.HTMLDialogElement;
   let selected = $state<ItemId | null>(null);
   let quantity = $state(1);
@@ -67,6 +77,31 @@
           ><ItemIcon id={item.id} /><span>{item.quantity}</span></button
         >{/each}
     </div>
+    <section class="character-sheet" aria-label="Character">
+      <dl>
+        <div>
+          <dt>Might</dt>
+          <dd>{stats.attributes.might}</dd>
+        </div>
+        <div>
+          <dt>Agility</dt>
+          <dd>{stats.attributes.agility}</dd>
+        </div>
+        <div>
+          <dt>Wits</dt>
+          <dd>{stats.attributes.wits}</dd>
+        </div>
+        <div>
+          <dt>Grit</dt>
+          <dd>{stats.attributes.grit}</dd>
+        </div>
+      </dl>
+      <p>
+        HP {stats.vitals.hp}/{stats.derived.maxHp} · ATK {stats.derived.attack} · MP {stats.derived
+          .maxMp} · Stamina {Math.floor(stats.vitals.stamina)}/{stats.derived.maxStamina} · Food {stats
+          .vitals.satiety}/{stats.vitals.satietyMax} · Load {stats.load.tier}
+      </p>
+    </section>
     {#if selected && stack()}{@const current = stack()!}
       <section class="item-details">
         <h3>{ITEM_CATALOG[selected].name}</h3>
@@ -101,6 +136,14 @@
               }
             }}>Drop</button
           >
+          {#if ITEM_EFFECTS[selected]}<button
+              type="button"
+              disabled={!dropsEnabled}
+              onclick={() => {
+                const result = onUse(selected!);
+                error = result.ok ? '' : (ERRORS[result.error] ?? result.error.replace('-', ' '));
+              }}>{ITEM_EFFECTS[selected]!.verb}</button
+            >{/if}
           {#if error}<p role="alert">{error}</p>{/if}
         </div>
       </section>

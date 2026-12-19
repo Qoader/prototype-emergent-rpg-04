@@ -61,6 +61,7 @@ export function createBattleAftermath({
     ];
     for (const combatant of Object.values(battle.battle.combatants))
       if (combatant.hp <= 0) retireFallen(battle, combatant.id, combatant.kind);
+      else stats?.applyBattleResult(combatant);
     // Completion is the only battle event that converts remembered knowledge into a cue.
     searchKnowledge.finishBattle(battle.id, battle.tile);
     registry.remove(battle.id);

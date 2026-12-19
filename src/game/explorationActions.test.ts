@@ -4,20 +4,27 @@ import { createInventoryService } from './inventory/store';
 import { SEARCH_DURATION_SECONDS } from './interactions';
 import { createMovement } from './movement';
 import { createSearchKnowledge } from './searchKnowledge';
+import { createActorStatsService } from './stats/actorStats';
 
 const setup = (exploring = true) => {
   const movement = createMovement({ col: 1, row: 1 });
   const inventories = createInventoryService();
-  inventories.register('player', 10_000, [{ id: 'ration', quantity: 2 }]);
+  inventories.register('player', 10_000, [
+    { id: 'ration', quantity: 2 },
+    { id: 'bandage', quantity: 1 }
+  ]);
+  const stats = createActorStatsService({ seed: 0 });
+  stats.register('player', 'player');
   const actions = createExplorationActions({
     movement,
     tiles: { width: 4, height: 4, getTile: (p) => ({ ...p, kind: 'grass', walkable: true }) },
     inventories,
     searchKnowledge: createSearchKnowledge(),
+    stats,
     random: () => 0,
     isExploring: () => exploring
   });
-  return { movement, inventories, actions };
+  return { movement, inventories, actions, stats };
 };
 
 describe('exploration actions', () => {
@@ -70,5 +77,18 @@ describe('exploration actions', () => {
     expect(actions.openInventory()).toBe(false);
     expect(actions.beginSearch()).toBe(false);
     expect(actions.dropItem('ration', 1)).toMatchObject({ ok: false, error: 'unavailable' });
+  });
+
+  it('uses a bandage only when it heals, and only from the open inventory', () => {
+    const { actions, inventories, stats } = setup();
+    expect(actions.useItem('bandage')).toMatchObject({ ok: false, error: 'unavailable' });
+    actions.openInventory();
+    expect(actions.useItem('bandage')).toMatchObject({ ok: false, error: 'no-effect' });
+    stats.applyBattleResult({ id: 'player', hp: 5, stamina: 20 });
+    expect(actions.useItem('bandage').ok).toBe(true);
+    expect(stats.vitals('player')!.hp).toBe(9);
+    expect(inventories.inventory('player')!.count('bandage')).toBe(0);
+    expect(actions.useItem('bandage')).toMatchObject({ ok: false, error: 'missing-item' });
+    expect(actions.useItem('rope')).toMatchObject({ ok: false, error: 'unusable' });
   });
 });

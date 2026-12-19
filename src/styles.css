@@ -254,3 +254,30 @@ main {
     margin-top: 1rem;
   }
 }
+.character-sheet {
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+}
+.character-sheet dl {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.4rem;
+  margin: 0 0 0.4rem;
+}
+.character-sheet dl div {
+  padding: 0.3rem;
+  text-align: center;
+  border: 1px solid #cba85f66;
+  border-radius: 0.25rem;
+}
+.character-sheet dt {
+  font-size: 0.7rem;
+  opacity: 0.8;
+}
+.character-sheet dd {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.character-sheet p {
+  margin: 0;
+}

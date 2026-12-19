@@ -101,8 +101,12 @@ export function browserFixtureFromQuery(search: string): BrowserFixture | undefi
             if (id !== 'goblin-fixture-nest-0') controller.goblins.remove(id);
         // NPCs freeze from a battle's end until Continue, so a follow-up
         // encounter never happens on its own: tests start it explicitly.
-        fixtureWindow.__startFixtureEncounter = (index) =>
+        // HP persists between battles; scripted follow-ups start the player
+        // fully healed so each encounter plays out like the first.
+        fixtureWindow.__startFixtureEncounter = (index) => {
+          controller.stats.restoreFull('player');
           controller.startBattleForTest(`goblin-fixture-nest-${index}`);
+        };
       }
       if (reinforcement) startReinforcementBattle(controller);
       if (stability && map.goblinNests?.[0]) {
