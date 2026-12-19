@@ -16,6 +16,7 @@ const nestMap = (): WorldMap => ({
   height: 8,
   spawn: { col: 1, row: 1 },
   statVariation: false,
+  combatRolls: false,
   tiles: grass(8, 8),
   goblinNests: [
     {

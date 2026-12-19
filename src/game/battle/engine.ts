@@ -3,25 +3,45 @@ import type { BattleCombatant } from './types';
 import { occupied, reachable } from './grid';
 import type { BattleCommand, BattleEvent, BattleState, BattleTransition } from './types';
 import { canAttack } from './legality';
+import { hitChance, initiativeFor } from '../stats/derived';
+import { stepRandom } from '../seededRandom';
 const clone = (state: BattleState): BattleState => ({
   ...state,
   combatants: Object.fromEntries(
     Object.entries(state.combatants).map(([id, c]) => [id, { ...c, position: { ...c.position } }])
   ),
-    turnOrder: [...state.turnOrder],
+  turnOrder: [...state.turnOrder],
   log: [...state.log]
 });
 /** Create a battle from explicit initial actors.  The legacy string form remains
- * for callers which create the player/goblin tutorial encounter. */
+ * for callers which create the player/goblin tutorial encounter. Initial actors
+ * act in initiative order; ties keep the given order. Pass `rng` (a uint32
+ * seed) to roll for hits; without it every attack lands. */
 export const createBattle = (
   initial: string | readonly BattleCombatant[],
-  scene?: BattleState['scene']
+  scene?: BattleState['scene'],
+  rng?: number
 ): BattleState => {
   if (typeof initial !== 'string') {
-    const combatants = Object.fromEntries(initial.map((actor) => [actor.id, { ...actor, position: { ...actor.position } }]));
-    const turnOrder = initial.map((actor) => actor.id);
+    const combatants = Object.fromEntries(
+      initial.map((actor) => [actor.id, { ...actor, position: { ...actor.position } }])
+    );
+    const turnOrder = [...initial]
+      .sort((a, b) => initiativeFor(b) - initiativeFor(a))
+      .map((actor) => actor.id);
     const activeId = turnOrder[0] ?? '';
-    return { ...BATTLE_GRID, combatants, turnOrder, activeId, turn: 1, outcome: null, phase: 'acting', log: activeId ? [{ kind: 'turn-start', actorId: activeId, turn: 1 }] : [], scene };
+    return {
+      ...BATTLE_GRID,
+      combatants,
+      turnOrder,
+      activeId,
+      turn: 1,
+      outcome: null,
+      phase: 'acting',
+      log: activeId ? [{ kind: 'turn-start', actorId: activeId, turn: 1 }] : [],
+      scene,
+      ...(rng === undefined ? {} : { rng: rng >>> 0 })
+    };
   }
   const goblinId = initial;
   const player = createCombatant('player', 'player', { col: 2, row: 4 });
@@ -59,8 +79,13 @@ export const evaluateBattleOutcome = (state: BattleState): BattleState['outcome'
   const goblins = Object.values(state.combatants).some((c) => c.side === 'goblin' && c.hp > 0);
   return !allies ? 'defeat' : !goblins ? 'victory' : null;
 };
-export function applyBattleCommand(input: BattleState, command: BattleCommand, options: { deferTurn?: boolean; deferOutcome?: boolean } = {}): BattleTransition {
-  if (input.outcome || input.phase === 'between-turns') return { state: input, error: 'Battle is not accepting commands', events: [] };
+export function applyBattleCommand(
+  input: BattleState,
+  command: BattleCommand,
+  options: { deferTurn?: boolean; deferOutcome?: boolean } = {}
+): BattleTransition {
+  if (input.outcome || input.phase === 'between-turns')
+    return { state: input, error: 'Battle is not accepting commands', events: [] };
   if (command.actorId !== input.activeId)
     return { state: input, error: 'It is not that combatant’s turn', events: [] };
   const state = clone(input);
@@ -93,19 +118,32 @@ export function applyBattleCommand(input: BattleState, command: BattleCommand, o
     if (!canAttack(state, actor.id, command.targetId))
       return { state: input, error: 'Target is not attackable', events: [] };
     actor.ap -= 1;
-    target.hp = Math.max(0, target.hp - actor.attack);
+    let hit = true;
+    if (state.rng !== undefined) {
+      const [next, roll] = stepRandom(state.rng);
+      state.rng = next;
+      hit = roll < hitChance(actor.agility, target.agility);
+    }
+    const damage = hit ? actor.attack : 0;
+    target.hp = Math.max(0, target.hp - damage);
     events.push({
       kind: 'attack',
       actorId: actor.id,
       targetId: target.id,
-      damage: actor.attack,
+      hit,
+      damage,
       remainingHp: target.hp
     });
     if (target.hp === 0) {
       state.outcome = options.deferOutcome ? null : evaluateBattleOutcome(state);
       if (state.outcome) {
         state.phase = 'finished';
-        events.push({ kind: 'turn-ended', actorId: actor.id, turn: state.turn, reason: 'battle-finished' });
+        events.push({
+          kind: 'turn-ended',
+          actorId: actor.id,
+          turn: state.turn,
+          reason: 'battle-finished'
+        });
       }
       if (state.outcome) events.push({ kind: 'finished', outcome: state.outcome });
     }

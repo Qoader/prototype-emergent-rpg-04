@@ -39,6 +39,8 @@ export type BattleState = {
   outcome: BattleOutcome | null;
   phase: 'acting' | 'between-turns' | 'finished';
   log: BattleEvent[];
+  /** Seeded uint32 state for hit rolls. Absent: every attack hits (scripted fixtures). */
+  rng?: number;
   /** Immutable terrain captured at encounter start (rendering may repeat it). */
   scene?: BattleScene;
   visual?: Record<
@@ -55,9 +57,22 @@ export type BattleCommand =
   | { kind: 'end-turn'; actorId: string };
 export type BattleEvent =
   | { kind: 'move'; actorId: string; from: Point; to: Point; cost: number; path: Point[] }
-  | { kind: 'attack'; actorId: string; targetId: string; damage: number; remainingHp: number }
+  | {
+      kind: 'attack';
+      actorId: string;
+      targetId: string;
+      /** False when the target dodged; a miss deals no damage but still spends the AP. */
+      hit: boolean;
+      damage: number;
+      remainingHp: number;
+    }
   | { kind: 'turn-start'; actorId: string; turn: number }
-  | { kind: 'turn-ended'; actorId: string; turn: number; reason: 'manual' | 'exhausted' | 'battle-finished' }
+  | {
+      kind: 'turn-ended';
+      actorId: string;
+      turn: number;
+      reason: 'manual' | 'exhausted' | 'battle-finished';
+    }
   | { kind: 'combatant-joined'; actorId: string; position: Point; eligibleFromRound: number }
   | { kind: 'finished'; outcome: BattleOutcome };
 export type BattleTransition =

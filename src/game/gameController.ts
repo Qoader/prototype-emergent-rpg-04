@@ -42,6 +42,7 @@ import type { InteractionState, RandomSource } from './interactions';
 import { createExplorationActions } from './explorationActions';
 import { createSearchKnowledge } from './searchKnowledge';
 import { createSnapshotPublisher } from './snapshotPublisher';
+import { hashString } from './seededRandom';
 import { createActorStatsService, type ActorStatsSnapshot } from './stats/actorStats';
 import type { Activity } from './stats/vitals';
 import { tileCenterInViewport, type WorldViewport } from './worldObservation';
@@ -136,6 +137,11 @@ export function createGameController(
     consumeBandage: (id) => consume(id, 'bandage')
   });
   const profileFor = (id: string, kind: BattleArrival['kind']) => stats.combatProfile(id, kind);
+  /** Each battle rolls from its own stream, keyed by where and when it began. */
+  const battleRng = (tile: Point) =>
+    map.combatRolls === false
+      ? undefined
+      : hashString(map.seed ?? 0, `battle:${tile.col},${tile.row}:${worldStep}`);
   const checkpoints = createCheckpointTracker(map.spawn, map.settlements ?? [], reader);
   const playback = createBattlePlayback();
   const aftermath = createBattleAftermath({
@@ -157,6 +163,7 @@ export function createGameController(
     goblins,
     worldStep: () => worldStep,
     profileFor,
+    battleRng,
     canRespond: (id) => !stats.isWounded(id)
   });
 
@@ -293,7 +300,8 @@ export function createGameController(
             profileFor(goblinId, 'goblin')
           )
         ],
-        captureBattleScene(reader, map, tile)
+        captureBattleScene(reader, map, tile),
+        battleRng(tile)
       )
     );
     goblins.holdForBattle(goblinId);

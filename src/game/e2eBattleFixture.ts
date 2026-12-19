@@ -7,6 +7,8 @@ export function createBattleFixture(multi = true, encounterAtSpawn = true): Worl
     width,
     height,
     spawn: { col: 1, row: 1 },
+    combatRolls: false,
+    statVariation: false,
     disableBattleResponses: true,
     removeGoblinsAfterBattle: !multi,
     tiles: Array.from({ length: width * height }, (_, i) => ({
@@ -50,6 +52,8 @@ export function createReinforcementBattleFixture(): WorldMap {
     width,
     height,
     spawn: { col: 1, row: 1 },
+    combatRolls: false,
+    statVariation: false,
     tiles: Array.from({ length: width * height }, (_, index) => ({
       col: index % width,
       row: Math.floor(index / width),

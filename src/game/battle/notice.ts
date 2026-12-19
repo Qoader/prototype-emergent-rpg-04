@@ -28,7 +28,10 @@ export function reduceBattleNotice(
           : event.targetId.startsWith('adventurer-')
             ? 'an adventurer'
             : 'the goblin';
-      message = `${actor} ${target} for ${event.damage} damage.`;
+      const miss = event.actorId === 'player' ? 'miss' : 'misses';
+      message = event.hit
+        ? `${actor} ${target} for ${event.damage} damage.`
+        : `${actor} ${target} and ${miss}.`;
     }
     // A bare handoff should not erase the useful last action summary.
     if (event.kind === 'turn-start' && !events.some((item) => item.kind !== 'turn-start')) continue;

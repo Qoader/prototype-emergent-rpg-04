@@ -7,6 +7,7 @@ const map: WorldMap = {
   width: 8,
   height: 8,
   spawn: { col: 1, row: 1 },
+  combatRolls: false,
   tiles: Array.from({ length: 64 }, (_, i) => ({
     col: i % 8,
     row: Math.floor(i / 8),
@@ -30,6 +31,7 @@ const reinforcementAndTargetMap: WorldMap = {
   width: 20,
   height: 8,
   spawn: { col: 1, row: 1 },
+  combatRolls: false,
   tiles: Array.from({ length: 160 }, (_, i) => ({
     col: i % 20,
     row: Math.floor(i / 20),

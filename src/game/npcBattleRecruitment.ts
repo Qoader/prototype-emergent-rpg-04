@@ -29,6 +29,8 @@ type RecruitmentOptions = {
   worldStep: () => number;
   /** False for an NPC in no condition to answer a battle (wounded, exhausted). */
   canRespond?: (id: string) => boolean;
+  /** Seed for a new battle's hit rolls; undefined means every attack hits. */
+  battleRng?: (tile: Point) => number | undefined;
   /** Battle stats for an actor; archetype stats when omitted. */
   profileFor?: (id: string, kind: BattleArrival['kind']) => CombatProfile;
 };
@@ -72,7 +74,8 @@ export function createNpcBattleRecruitment(options: RecruitmentOptions) {
           options.profileFor?.(goblinId, 'goblin')
         )
       ],
-      captureBattleScene(options.tiles, options.map, tile)
+      captureBattleScene(options.tiles, options.map, tile),
+      options.battleRng?.(tile)
     );
     registry.create(tile, battle);
     adventurers.holdForBattle(adventurerId);
