@@ -27,6 +27,8 @@ type RecruitmentOptions = {
   goblins: GoblinSimulation;
   /** The current world simulation step, stamped on every arrival. */
   worldStep: () => number;
+  /** How far (in tiles) an NPC notices battles; the route index's default when omitted. */
+  noticeRadius?: (id: string) => number;
   /** False for an NPC in no condition to answer a battle (wounded, exhausted). */
   canRespond?: (id: string) => boolean;
   /** Seed for a new battle's hit rolls; undefined means every attack hits. */
@@ -111,7 +113,12 @@ export function createNpcBattleRecruitment(options: RecruitmentOptions) {
     for (const kind of NPC_KINDS)
       npcs[kind].forEachActor((id, tile) => {
         if (isCommitted(id) || options.canRespond?.(id) === false) return;
-        const response = routes.nearestResponse(tile, battles);
+        const radius = options.noticeRadius?.(id);
+        const response = routes.nearestResponse(
+          tile,
+          battles,
+          radius === undefined ? undefined : radius ** 2
+        );
         if (!response) return;
         const { battle, route, distance } = response;
         if (npcs[kind].respondToBattleFor(id, battle.id, battle.tile, route))

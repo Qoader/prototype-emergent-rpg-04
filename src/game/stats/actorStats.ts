@@ -1,5 +1,5 @@
 import type { BattleCombatant } from '../battle/types';
-import { rollAttributes, type ActorKind, type Attributes } from './attributes';
+import { ARCHETYPES, rollAttributes, type ActorKind, type Attributes } from './attributes';
 import {
   attackFor,
   capacityGramsFor,
@@ -236,7 +236,14 @@ export function createActorStatsService(options: StatsOptions) {
     },
     speedFactor: (id: string) => {
       const record = records.get(id);
-      return record ? speedFactorFor(record.attributes, loadOf(record).tier, fatigued(record)) : 1;
+      return record
+        ? speedFactorFor(
+            record.attributes,
+            loadOf(record).tier,
+            fatigued(record),
+            ARCHETYPES[record.kind].agility
+          )
+        : 1;
     },
     noticeRadius: (id: string) => {
       const a = attributesOf(id);

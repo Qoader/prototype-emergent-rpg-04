@@ -35,11 +35,11 @@ export function approachEdgeFromStep(
 }
 
 /** Walks a committed NPC toward its battle and records its arrival edge. */
-export function advanceTowardBattle(state: NpcState, dt: number) {
+export function advanceTowardBattle(state: NpcState, dt: number, speedFactor = 1) {
   const commitment = state.battle;
   if (!commitment || commitment.arrived) return;
   const before = { ...state.movement.tile };
-  advanceMovement(state.movement, dt, BATTLE_TRAVEL_SPEED);
+  advanceMovement(state.movement, dt, BATTLE_TRAVEL_SPEED * speedFactor);
   if (state.movement.route.length) return;
   commitment.arrived = true;
   commitment.approachEdge = approachEdgeFromStep(before, state.movement.tile);

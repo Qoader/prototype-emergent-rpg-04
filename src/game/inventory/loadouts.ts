@@ -1,11 +1,10 @@
 import type { ItemStack } from './types';
 
-export type Loadout = { capacityGrams: number; stacks: readonly ItemStack[] };
+export type Loadout = { stacks: readonly ItemStack[] };
 
-/** What each kind of world actor carries when the world starts. */
+/** What each kind of world actor carries when the world starts. Capacity comes from might. */
 export const STARTING_LOADOUTS = {
   player: {
-    capacityGrams: 30000,
     stacks: [
       { id: 'ration', quantity: 4 },
       { id: 'bandage', quantity: 3 },
@@ -13,7 +12,6 @@ export const STARTING_LOADOUTS = {
     ]
   },
   adventurer: {
-    capacityGrams: 25000,
     stacks: [
       { id: 'ration', quantity: 3 },
       { id: 'bandage', quantity: 2 },
@@ -21,7 +19,6 @@ export const STARTING_LOADOUTS = {
     ]
   },
   goblin: {
-    capacityGrams: 15000,
     stacks: [
       { id: 'ration', quantity: 1 },
       { id: 'stone', quantity: 3 }

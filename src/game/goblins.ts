@@ -43,6 +43,10 @@ export function createGoblinSimulation(options: {
   nests: readonly GoblinNest[];
   tiles: TileReader;
   settlements?: readonly Settlement[];
+  /** Multiplier on a goblin's walking speed (agility, load, fatigue). */
+  speedFactor?: (id: string) => number;
+  /** How far (in tiles) a goblin spots prey; DETECTION_RADIUS when omitted. */
+  detectionRadius?: (id: string) => number;
 }) {
   const { tiles, settlements = [] } = options;
   type State = {
@@ -149,10 +153,12 @@ export function createGoblinSimulation(options: {
         battle: null
       });
     }
+  const detectionSquared = (state: State) =>
+    (options.detectionRadius?.(state.id) ?? DETECTION_RADIUS) ** 2;
   const chooseTarget = (state: State, targets: readonly GoblinTarget[]) =>
     targets
       .filter(
-        (target) => distanceSquared(state.movement.tile, target.tile) <= DETECTION_RADIUS ** 2
+        (target) => distanceSquared(state.movement.tile, target.tile) <= detectionSquared(state)
       )
       .sort(
         (a, b) =>
@@ -216,7 +222,7 @@ export function createGoblinSimulation(options: {
       ? targets.find((target) => target.id === state.targetId)
       : undefined;
     const visible =
-      current && distanceSquared(state.movement.tile, current.tile) <= DETECTION_RADIUS ** 2
+      current && distanceSquared(state.movement.tile, current.tile) <= detectionSquared(state)
         ? current
         : state.phase === 'pursuing'
           ? undefined
@@ -292,11 +298,16 @@ export function createGoblinSimulation(options: {
   };
   const stepState = (state: State, dt: number, targets: readonly GoblinTarget[]) => {
     if (state.battle) {
-      advanceTowardBattle(state, dt);
+      advanceTowardBattle(state, dt, options.speedFactor?.(state.id) ?? 1);
       return;
     }
     const before = state.movement.tile;
-    advanceMovement(state.movement, dt, state.phase === 'pursuing' ? PURSUIT_SPEED : ROAM_SPEED);
+    advanceMovement(
+      state.movement,
+      dt,
+      (state.phase === 'pursuing' ? PURSUIT_SPEED : ROAM_SPEED) *
+        (options.speedFactor?.(state.id) ?? 1)
+    );
     if (key(before) !== key(state.movement.tile)) {
       const tileKey = key(state.movement.tile);
       const prior = state.trailIndex.get(tileKey);

@@ -1,6 +1,6 @@
 import { Graphics } from 'pixi.js';
 import { TILE_SIZE } from './map';
-import { SEARCH_DURATION_SECONDS, type InteractionState } from './interactions';
+import type { InteractionState } from './interactions';
 import type { Point } from './types';
 
 const OVERLAY_COLOR = '#fff3b0';
@@ -33,7 +33,7 @@ export function createSearchProgressIndicator() {
   ) => {
     const progress =
       interaction.kind === 'searching'
-        ? Math.min(1, interaction.elapsed / SEARCH_DURATION_SECONDS)
+        ? Math.min(1, interaction.elapsed / interaction.duration)
         : -1;
     // The player cannot move while searching, so progress alone decides the arc.
     if (progress === lastProgress) return;

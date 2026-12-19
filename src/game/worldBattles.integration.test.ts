@@ -69,7 +69,8 @@ describe('world battle integration', () => {
     // the eight-tile sensing radius, while the only cardinal route is long.
     const corridor = (length: number): WorldMap => {
       const width = length + 1;
-      return { width, height: 1, spawn: { col: 0, row: 0 }, tiles: Array.from({ length: width }, (_, col) => ({ col, row: 0, kind: 'grass' as const, walkable: true })), settlements: [{ id: 'walker', name: 'Walker', kind: 'village', countryId: 'x', col: 0, row: 0, radius: 0, bounds: { left: 0, top: 0, right: 0, bottom: 0 }, gates: [] }] };
+      // Archetype wits give exactly the eight-tile sensing radius.
+      return { width, height: 1, spawn: { col: 0, row: 0 }, statVariation: false, tiles: Array.from({ length: width }, (_, col) => ({ col, row: 0, kind: 'grass' as const, walkable: true })), settlements: [{ id: 'walker', name: 'Walker', kind: 'village', countryId: 'x', col: 0, row: 0, radius: 0, bounds: { left: 0, top: 0, right: 0, bottom: 0 }, gates: [] }] };
     };
     const within = createGameController(corridor(64));
     const first = within.battles.create({ col: 8, row: 0 }, npcBattle('a', 'g'));

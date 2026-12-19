@@ -65,7 +65,15 @@ function path(
   return null;
 }
 
-export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
+export function createAdventurerSimulation(
+  map: WorldMap,
+  reader: TileReader,
+  options: {
+    /** Multiplier on an adventurer's walking speed (agility, load, fatigue). */
+    speedFactor?: (id: string) => number;
+  } = {}
+) {
+  const speedOf = (id: string) => SPEED * (options.speedFactor?.(id) ?? 1);
   const settlements = [...(map.settlements ?? [])];
   const byId = new Map(settlements.map((s) => [s.id, s]));
   const adjacency = new Map<string, string[]>();
@@ -178,12 +186,12 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
   };
   const tickOne = (state: State, dt: number) => {
     if (state.battle) {
-      advanceTowardBattle(state, dt);
+      advanceTowardBattle(state, dt, options.speedFactor?.(state.id) ?? 1);
       return;
     }
     const before = state.movement.route.length;
     if (state.phase === 'traveling') {
-      advanceMovement(state.movement, dt, SPEED);
+      advanceMovement(state.movement, dt, speedOf(state.id));
       if (!state.movement.route.length && state.destination) {
         state.settlement = byId.get(state.destination)!;
         state.current = state.destination;
@@ -203,7 +211,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
       if (!state.finishingRoamStep) routeHome(state);
     }
     if (state.phase === 'returning') {
-      advanceMovement(state.movement, dt, SPEED);
+      advanceMovement(state.movement, dt, speedOf(state.id));
       if (state.finishingRoamStep && !state.movement.route.length) {
         state.finishingRoamStep = false;
         routeHome(state);
@@ -232,7 +240,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
       state.movement.destination = state.target;
       if (!state.movement.route.length) state.pause = randomRange(state.random, 1, 3);
     }
-    advanceMovement(state.movement, dt, SPEED);
+    advanceMovement(state.movement, dt, speedOf(state.id));
     if (before > 0 && !state.movement.route.length) state.pause = randomRange(state.random, 1, 3);
   };
   let accumulator = 0;

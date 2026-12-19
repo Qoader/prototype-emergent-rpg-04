@@ -43,7 +43,7 @@ export function advanceRouteField(
 
 /** Route-field expansion shared by all battles in one simulation step. */
 const FIELD_BUDGET_PER_STEP = 512;
-/** Battles farther than this straight-line distance never draw responders. */
+/** Default reach: battles farther than this straight-line distance draw no responders. */
 const RESPONSE_RADIUS_SQUARED = 64;
 /** Longest walk a responder will commit to. */
 const MAX_RESPONSE_DISTANCE = 64;
@@ -96,12 +96,12 @@ export function createBattleRouteIndex(tiles: TileReader) {
    */
   const nearestResponse = <B extends RoutedBattle>(
     tile: Readonly<Point>,
-    battles: readonly B[]
+    battles: readonly B[],
+    radiusSquared = RESPONSE_RADIUS_SQUARED
   ): BattleResponseRoute<B> | undefined => {
     const nearby = battles.filter(
       (battle) =>
-        (tile.col - battle.tile.col) ** 2 + (tile.row - battle.tile.row) ** 2 <=
-        RESPONSE_RADIUS_SQUARED
+        (tile.col - battle.tile.col) ** 2 + (tile.row - battle.tile.row) ** 2 <= radiusSquared
     );
     if (nearby.some((battle) => !fieldFor(battle).done)) return undefined;
     let best: { battle: B; field: RouteField; distance: number } | undefined;

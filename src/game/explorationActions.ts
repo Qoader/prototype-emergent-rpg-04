@@ -80,7 +80,13 @@ export function createExplorationActions(options: ExplorationActionOptions) {
   const advanceSearchStep = (dt: number) => {
     if (interaction.kind !== 'searching') return;
     const tile = interaction.tile;
-    interaction = advanceSearch(interaction, dt, inventories.groundAt(tile), options.random);
+    interaction = advanceSearch(
+      interaction,
+      dt,
+      inventories.groundAt(tile),
+      options.random,
+      options.stats.findChance('player')
+    );
     if (interaction.kind === 'results') searchKnowledge.completeSearch(tile, interaction.foundAny);
   };
 
@@ -126,7 +132,7 @@ export function createExplorationActions(options: ExplorationActionOptions) {
   };
   const beginSearch = () => {
     if (!isExploring() || inventorySessionOpen || interaction.kind === 'searching') return false;
-    interaction = startSearch(interaction);
+    interaction = startSearch(interaction, options.stats.searchSeconds('player'));
     if (interaction.kind !== 'searching') return false;
     stopMovement(movement);
     return true;

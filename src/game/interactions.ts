@@ -6,7 +6,7 @@ export const SEARCH_DURATION_SECONDS = 5;
 export type InteractionState =
   | { kind: 'none' }
   | { kind: 'menu'; tile: Point }
-  | { kind: 'searching'; tile: Point; elapsed: number }
+  | { kind: 'searching'; tile: Point; elapsed: number; duration: number }
   | { kind: 'results'; tile: Point; found: ItemStack[]; foundAny: boolean };
 
 export type RandomSource = () => number;
@@ -14,24 +14,30 @@ export type RandomSource = () => number;
 export const noInteraction = (): InteractionState => ({ kind: 'none' });
 export const openTileActions = (tile: Point, walkable: boolean): InteractionState =>
   walkable ? { kind: 'menu', tile: { ...tile } } : noInteraction();
-export const startSearch = (state: InteractionState): InteractionState =>
+/** Starts searching from the tile menu or results; `duration` comes from the searcher's wits. */
+export const startSearch = (
+  state: InteractionState,
+  duration = SEARCH_DURATION_SECONDS
+): InteractionState =>
   state.kind === 'menu' || state.kind === 'results'
-    ? { kind: 'searching', tile: { ...state.tile }, elapsed: 0 }
+    ? { kind: 'searching', tile: { ...state.tile }, elapsed: 0, duration }
     : state;
+export const DEFAULT_FIND_CHANCE = 0.75;
 export const advanceSearch = (
   state: InteractionState,
   seconds: number,
   ground: readonly ItemStack[],
-  random: RandomSource
+  random: RandomSource,
+  findChance = DEFAULT_FIND_CHANCE
 ): InteractionState => {
   if (state.kind !== 'searching') return state;
   const elapsed = state.elapsed + Math.max(0, seconds);
-  if (elapsed + 1e-9 < SEARCH_DURATION_SECONDS) return { ...state, elapsed };
+  if (elapsed + 1e-9 < state.duration) return { ...state, elapsed };
   const quantities = new Map<ItemId, number>();
   // Each unit is independently discoverable; grouping is only presentation.
   for (const stack of ground)
     for (let index = 0; index < stack.quantity; index++)
-      if (random() < 0.75) quantities.set(stack.id, (quantities.get(stack.id) ?? 0) + 1);
+      if (random() < findChance) quantities.set(stack.id, (quantities.get(stack.id) ?? 0) + 1);
   return {
     kind: 'results',
     tile: { ...state.tile },

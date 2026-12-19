@@ -48,11 +48,20 @@ export const loadEffects = (tier: LoadTier) => LOAD_EFFECTS[tier];
 export const maxMpFor = (a: Pick<Attributes, 'agility'>, tier: LoadTier = 'light') =>
   Math.max(1, baseMpFor(a) - LOAD_EFFECTS[tier].mpPenalty);
 
-/** Multiplier on world walking speed. */
+/**
+ * Multiplier on world walking speed. Agility counts relative to the actor's
+ * archetype (`baseAgility`): each kind keeps its own base pace, and only an
+ * individual's deviation from it speeds it up or slows it down.
+ */
 export function speedFactorFor(
   a: Pick<Attributes, 'agility'>,
   tier: LoadTier = 'light',
-  fatigued = false
+  fatigued = false,
+  baseAgility = 5
 ) {
-  return (1 + 0.05 * (a.agility - 5)) * LOAD_EFFECTS[tier].speed * (fatigued ? FATIGUE_SPEED : 1);
+  return (
+    (1 + 0.05 * (a.agility - baseAgility)) *
+    LOAD_EFFECTS[tier].speed *
+    (fatigued ? FATIGUE_SPEED : 1)
+  );
 }

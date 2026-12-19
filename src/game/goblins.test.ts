@@ -136,4 +136,35 @@ describe('goblin simulation', () => {
     );
     expect(simulation.snapshots().find((npc) => npc.id === arrived!.id)!.phase).toBe('returning');
   });
+  it('spots prey only within each goblin’s own detection radius', () => {
+    const target = { id: 'player', kind: 'player' as const, tile: { col: 8, row: 2 } };
+    const nearsighted = createGoblinSimulation({
+      seed: 3,
+      nests: [nest],
+      tiles: map(),
+      detectionRadius: () => 3
+    });
+    nearsighted.tick(0.2, [target]);
+    expect(nearsighted.snapshots().every((goblin) => goblin.targetId === null)).toBe(true);
+    const keen = createGoblinSimulation({ seed: 3, nests: [nest], tiles: map() });
+    keen.tick(0.2, [target]);
+    expect(keen.snapshots().some((goblin) => goblin.targetId === 'player')).toBe(true);
+  });
+
+  it('scales walking speed by each goblin’s speed factor', () => {
+    const distance = (factor: number) => {
+      const simulation = createGoblinSimulation({
+        seed: 3,
+        nests: [nest],
+        tiles: map(),
+        speedFactor: () => factor
+      });
+      const target = { id: 'player', kind: 'player' as const, tile: { col: 9, row: 2 } };
+      simulation.tick(0.2, [target]);
+      for (let i = 0; i < 30; i++) simulation.tick(1 / 60, [target]);
+      const goblin = simulation.snapshots().find((value) => value.id === 'goblin-test-nest-0')!;
+      return goblin.position.x - 2.5;
+    };
+    expect(distance(0.5)).toBeCloseTo(distance(1) / 2, 1);
+  });
 });

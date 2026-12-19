@@ -1,5 +1,11 @@
 import { planNavigation } from './pathfinding';
-import { advanceMovement, createMovement, placeMovement, stopMovement } from './movement';
+import {
+  advanceMovement,
+  createMovement,
+  placeMovement,
+  stopMovement,
+  TILES_PER_SECOND
+} from './movement';
 import type { Point, TileReader, WorldMap } from './types';
 import { acceptsPointer, tilePointFromPointer } from './input';
 import { createAdventurerSimulation } from './adventurers';
@@ -109,12 +115,16 @@ export function createGameController(
     height: map.height,
     getTile: (point: Point) => tileAt(map, point)
   };
-  const adventurers = createAdventurerSimulation(map, reader);
+  // Simulations read stats lazily: the stats service is created below.
+  const speedFactor = (id: string) => stats.speedFactor(id);
+  const adventurers = createAdventurerSimulation(map, reader, { speedFactor });
   const goblins = createGoblinSimulation({
     seed: map.seed,
     nests: map.goblinNests ?? [],
     tiles: reader,
-    settlements: map.settlements
+    settlements: map.settlements,
+    speedFactor,
+    detectionRadius: (id) => stats.noticeRadius(id)
   });
   let worldStep = 0;
   const registry = createWorldBattleRegistry();
@@ -164,16 +174,13 @@ export function createGameController(
     worldStep: () => worldStep,
     profileFor,
     battleRng,
-    canRespond: (id) => !stats.isWounded(id)
+    canRespond: (id) => !stats.isWounded(id),
+    noticeRadius: (id) => stats.noticeRadius(id)
   });
 
   const register = (id: string, kind: keyof typeof STARTING_LOADOUTS) => {
     stats.register(id, kind);
-    return inventoryService.register(
-      id,
-      STARTING_LOADOUTS[kind].capacityGrams,
-      STARTING_LOADOUTS[kind].stacks
-    );
+    return inventoryService.register(id, stats.capacityGrams(id)!, STARTING_LOADOUTS[kind].stacks);
   };
   const playerInventory = register('player', 'player');
   for (const actor of adventurers.snapshots()) register(actor.id, 'adventurer');
@@ -523,7 +530,7 @@ export function createGameController(
     for (let index = 0; index < steps && session.kind !== 'result'; index += 1) {
       const dt = STEP;
       worldStep++;
-      advanceMovement(movement, dt);
+      advanceMovement(movement, dt, TILES_PER_SECOND * stats.speedFactor('player'));
       checkpoints.visit(movement.tile);
       resolveContacts();
       recruitment.refreshResponders();
