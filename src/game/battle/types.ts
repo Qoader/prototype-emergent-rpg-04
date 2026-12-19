@@ -18,6 +18,14 @@ export type BattleCombatant = {
   ap: number;
   maxMp: number;
   mp: number;
+  /** Drives hit and dodge chances. */
+  agility: number;
+  wits: number;
+  /** Persistent stamina carried in from the world; attacks spend it. */
+  stamina: number;
+  /** Morale: an AI combatant at 0 tries to leave the battle. */
+  nerve: number;
+  maxNerve: number;
 };
 export type BattleOutcome = 'victory' | 'defeat';
 export type BattleNotice = { message: string; revision: number; role: 'status' };

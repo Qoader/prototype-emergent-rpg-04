@@ -13,6 +13,7 @@ import {
 } from './battle/engine';
 import { chooseGoblinCommand } from './battle/ai';
 import { admitReinforcements, type BattleArrival } from './battle/reinforcements';
+import { createCombatant } from './battle/rules';
 import type {
   BattleCommand,
   BattleState,
@@ -41,6 +42,7 @@ import type { InteractionState, RandomSource } from './interactions';
 import { createExplorationActions } from './explorationActions';
 import { createSearchKnowledge } from './searchKnowledge';
 import { createSnapshotPublisher } from './snapshotPublisher';
+import { createActorStatsService } from './stats/actorStats';
 import { tileCenterInViewport, type WorldViewport } from './worldObservation';
 
 export type GameMode = 'exploration' | 'battle' | 'result';
@@ -111,6 +113,11 @@ export function createGameController(
   const battleRoutes = createBattleRouteIndex(reader);
   const inventoryService = createInventoryService();
   const searchKnowledge = createSearchKnowledge();
+  const stats = createActorStatsService({
+    seed: map.seed ?? 0,
+    variation: map.statVariation !== false
+  });
+  const profileFor = (id: string, kind: BattleArrival['kind']) => stats.combatProfile(id, kind);
   const checkpoints = createCheckpointTracker(map.spawn, map.settlements ?? [], reader);
   const playback = createBattlePlayback();
   const aftermath = createBattleAftermath({
@@ -120,7 +127,8 @@ export function createGameController(
     inventories: inventoryService,
     searchKnowledge,
     adventurers,
-    goblins
+    goblins,
+    stats
   });
   const recruitment = createNpcBattleRecruitment({
     map,
@@ -129,15 +137,18 @@ export function createGameController(
     routes: battleRoutes,
     adventurers,
     goblins,
-    worldStep: () => worldStep
+    worldStep: () => worldStep,
+    profileFor
   });
 
-  const register = (id: string, kind: keyof typeof STARTING_LOADOUTS) =>
-    inventoryService.register(
+  const register = (id: string, kind: keyof typeof STARTING_LOADOUTS) => {
+    stats.register(id, kind);
+    return inventoryService.register(
       id,
       STARTING_LOADOUTS[kind].capacityGrams,
       STARTING_LOADOUTS[kind].stacks
     );
+  };
   const playerInventory = register('player', 'player');
   for (const actor of adventurers.snapshots()) register(actor.id, 'adventurer');
   for (const actor of goblins.snapshots()) register(actor.id, 'goblin');
@@ -237,7 +248,25 @@ export function createGameController(
     placeMovement(movement, tile);
     const value = registry.create(
       tile,
-      createBattle(goblinId, captureBattleScene(reader, map, tile))
+      createBattle(
+        [
+          createCombatant(
+            'player',
+            'player',
+            { col: 2, row: 4 },
+            'player',
+            profileFor('player', 'player')
+          ),
+          createCombatant(
+            goblinId,
+            'goblin',
+            { col: 6, row: 4 },
+            'goblin',
+            profileFor(goblinId, 'goblin')
+          )
+        ],
+        captureBattleScene(reader, map, tile)
+      )
     );
     goblins.holdForBattle(goblinId);
     watchBattle(value.id, initialBattleNotice());
@@ -279,7 +308,7 @@ export function createGameController(
     const events: BattleEvent[] = [];
     value.arrivals = [
       ...value.arrivals.filter(traveling),
-      ...admitReinforcements(value.battle, ready, events)
+      ...admitReinforcements(value.battle, ready, events, profileFor)
     ];
     for (const event of events)
       if (event.kind === 'combatant-joined') {

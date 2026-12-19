@@ -1,6 +1,7 @@
 import type { Point } from '../types';
 import { tileKey as key } from '../worldCoordinates';
 import { createCombatant } from './rules';
+import type { CombatProfile } from '../stats/actorStats';
 import type { BattleCombatant, BattleEvent, BattleState } from './types';
 
 /** The battlefield edge a reinforcement enters from. */
@@ -41,7 +42,8 @@ const clockwise: Record<BattleArrival['approachEdge'], BattleArrival['approachEd
 export function admitReinforcements(
   state: BattleState,
   arrivals: readonly BattleArrival[],
-  events: BattleEvent[]
+  events: BattleEvent[],
+  profileFor?: (id: string, kind: BattleArrival['kind']) => CombatProfile
 ): BattleArrival[] {
   const pending: BattleArrival[] = [];
   for (const arrival of [...arrivals].sort(
@@ -62,7 +64,13 @@ export function admitReinforcements(
       continue;
     }
     const side = arrival.kind === 'goblin' ? 'goblin' : 'player';
-    const c: BattleCombatant = createCombatant(arrival.id, side, position, arrival.kind);
+    const c: BattleCombatant = createCombatant(
+      arrival.id,
+      side,
+      position,
+      arrival.kind,
+      profileFor?.(arrival.id, arrival.kind)
+    );
     c.eligibleFromRound = state.turn + 1;
     state.combatants[c.id] = c;
     state.turnOrder.push(c.id);

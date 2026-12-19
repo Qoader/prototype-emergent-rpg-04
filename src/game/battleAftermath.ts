@@ -4,6 +4,7 @@ import type { GoblinSimulation } from './goblins';
 import type { InventoryService } from './inventory/store';
 import { deterministicLoot } from './inventory/loot';
 import type { SearchKnowledge } from './searchKnowledge';
+import type { ActorStatsService } from './stats/actorStats';
 import type { BattleRouteIndex } from './battleRoutes';
 import type { WorldBattle, WorldBattleRegistry } from './worldBattles';
 
@@ -15,6 +16,7 @@ type AftermathOptions = {
   searchKnowledge: SearchKnowledge;
   adventurers: AdventurerSimulation;
   goblins: GoblinSimulation;
+  stats?: ActorStatsService;
 };
 
 /** World consequences of combat: deaths leave loot and vacate the world; finished battles release everyone. */
@@ -25,7 +27,8 @@ export function createBattleAftermath({
   inventories,
   searchKnowledge,
   adventurers,
-  goblins
+  goblins,
+  stats
 }: AftermathOptions) {
   const lootedDeaths = new Set<string>();
   const dropDeathLoot = (battle: WorldBattle, actorId: string) => {
@@ -46,6 +49,7 @@ export function createBattleAftermath({
     if (kind === 'player') return;
     dropDeathLoot(battle, actorId);
     inventories.unregister(actorId);
+    stats?.remove(actorId);
     if (kind === 'goblin') goblins.remove(actorId);
     else if (kind === 'adventurer') adventurers.remove(actorId);
   };

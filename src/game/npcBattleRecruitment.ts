@@ -6,6 +6,7 @@ import type { BattleRouteIndex } from './battleRoutes';
 import { captureBattleScene } from './battleScene';
 import { findTileContacts } from './encounters';
 import type { GoblinSimulation } from './goblins';
+import type { CombatProfile } from './stats/actorStats';
 import type { Point, TileReader, WorldMap } from './types';
 import type { BattleId, BattleMemberStage, WorldBattle, WorldBattleRegistry } from './worldBattles';
 
@@ -26,6 +27,8 @@ type RecruitmentOptions = {
   goblins: GoblinSimulation;
   /** The current world simulation step, stamped on every arrival. */
   worldStep: () => number;
+  /** Battle stats for an actor; archetype stats when omitted. */
+  profileFor?: (id: string, kind: BattleArrival['kind']) => CombatProfile;
 };
 
 /**
@@ -52,8 +55,20 @@ export function createNpcBattleRecruitment(options: RecruitmentOptions) {
     if (registry.at(tile) || isCommitted(adventurerId) || isCommitted(goblinId)) return;
     const battle = createBattle(
       [
-        createCombatant(adventurerId, 'player', { col: 2, row: 4 }, 'adventurer'),
-        createCombatant(goblinId, 'goblin', { col: 6, row: 4 })
+        createCombatant(
+          adventurerId,
+          'player',
+          { col: 2, row: 4 },
+          'adventurer',
+          options.profileFor?.(adventurerId, 'adventurer')
+        ),
+        createCombatant(
+          goblinId,
+          'goblin',
+          { col: 6, row: 4 },
+          'goblin',
+          options.profileFor?.(goblinId, 'goblin')
+        )
       ],
       captureBattleScene(options.tiles, options.map, tile)
     );

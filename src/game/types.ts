@@ -86,6 +86,8 @@ export type WorldMap = {
   goblinNests?: GoblinNest[];
   /** Test-only authored fixtures may isolate a scripted duel. */
   disableBattleResponses?: boolean;
+  /** Test-only: give every NPC its archetype attributes, without seeded variation. */
+  statVariation?: false;
   /** Test-only: end the scripted encounter population after its outcome. */
   removeGoblinsAfterBattle?: boolean;
 };
