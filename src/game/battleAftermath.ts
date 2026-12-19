@@ -61,7 +61,8 @@ export function createBattleAftermath({
     ];
     for (const combatant of Object.values(battle.battle.combatants))
       if (combatant.hp <= 0) retireFallen(battle, combatant.id, combatant.kind);
-      else stats?.applyBattleResult(combatant);
+      // Fled combatants wrote their condition back when they left.
+      else if (!combatant.fled) stats?.applyBattleResult(combatant);
     // Completion is the only battle event that converts remembered knowledge into a cue.
     searchKnowledge.finishBattle(battle.id, battle.tile);
     registry.remove(battle.id);
@@ -75,5 +76,12 @@ export function createBattleAftermath({
         goblins.releaseBattle(id);
       }
   };
-  return { retireFallen, dissolve };
+  /** A combatant left mid-battle: keep its wounds and send an NPC home. */
+  const retreat = (battle: WorldBattle, combatant: BattleCombatant) => {
+    stats?.applyBattleResult(combatant);
+    registry.markFled(battle.id, combatant.id);
+    if (combatant.kind === 'goblin') goblins.retreatFromBattle(combatant.id);
+    else if (combatant.kind === 'adventurer') adventurers.retreatFromBattle(combatant.id);
+  };
+  return { retireFallen, retreat, dissolve };
 }

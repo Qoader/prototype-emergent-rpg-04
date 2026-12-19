@@ -108,6 +108,14 @@ export function createBattleCommitments<S extends NpcState>(
     state.battle = null;
     return true;
   };
+  /** Frees one NPC that fled a battle and sends it home to recover. */
+  const retreatFromBattle = (id: string) => {
+    const state = find(id);
+    if (!state?.battle) return false;
+    state.battle = null;
+    hooks.returnHome(state);
+    return true;
+  };
   /** Frees every NPC once no battle remains. Arrived NPCs go home; travelers carry on. */
   const clearBattleResponses = () => {
     for (const state of states)
@@ -121,6 +129,7 @@ export function createBattleCommitments<S extends NpcState>(
     respondToBattleFor,
     holdForBattle,
     releaseBattle,
+    retreatFromBattle,
     clearBattleResponses
   };
 }

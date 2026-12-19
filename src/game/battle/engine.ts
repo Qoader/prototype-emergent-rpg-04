@@ -1,8 +1,9 @@
 import { ATTACK_STAMINA, BATTLE_GRID, createCombatant } from './rules';
-import type { BattleCombatant } from './types';
+import type { BattleCombatant, BattleOutcome } from './types';
 import { occupied, reachable } from './grid';
 import type { BattleCommand, BattleEvent, BattleState, BattleTransition } from './types';
-import { canAttack } from './legality';
+import { canAttack, canFlee } from './legality';
+import { inFight } from './presence';
 import { hitChance, initiativeFor } from '../stats/derived';
 import { stepRandom } from '../seededRandom';
 const clone = (state: BattleState): BattleState => ({
@@ -65,8 +66,14 @@ export function advanceTurn(state: BattleState, events: BattleEvent[]): void {
     index = (index + 1) % state.turnOrder.length;
     if (index === 0) state.turn += 1;
     const next = state.combatants[state.turnOrder[index]!];
-    if (!next || next.hp <= 0 || next.eligibleFromRound > state.turn) continue;
+    if (!next || !inFight(next) || next.eligibleFromRound > state.turn) continue;
     state.activeId = next.id;
+    // Being outnumbered at the start of one's turn wears on morale.
+    const fighting = Object.values(state.combatants).filter(
+      (c) => inFight(c) && c.eligibleFromRound <= state.turn
+    );
+    const allies = fighting.filter((c) => c.side === next.side).length;
+    if (allies < fighting.length - allies) shakeNerve(next, NERVE_LOSS.outnumbered);
     // A winded actor spends its turn catching breath instead of attacking.
     const winded = next.stamina < ATTACK_STAMINA;
     next.ap = winded ? 0 : next.maxAp;
@@ -77,11 +84,31 @@ export function advanceTurn(state: BattleState, events: BattleEvent[]): void {
     return;
   }
 }
-export const evaluateBattleOutcome = (state: BattleState): BattleState['outcome'] => {
-  const allies = Object.values(state.combatants).some((c) => c.side === 'player' && c.hp > 0);
-  const goblins = Object.values(state.combatants).some((c) => c.side === 'goblin' && c.hp > 0);
+/** Nerve lost to each kind of setback. */
+export const NERVE_LOSS = { hit: 1, badlyHurt: 2, allyFell: 3, outnumbered: 1 } as const;
+const shakeNerve = (c: BattleCombatant, amount: number) => {
+  c.nerve = Math.max(0, c.nerve - amount);
+};
+/** A side with no combatant in the fight (dead or fled) has lost. */
+export const evaluateBattleOutcome = (state: BattleState): BattleOutcome | null => {
+  const allies = Object.values(state.combatants).some((c) => c.side === 'player' && inFight(c));
+  const goblins = Object.values(state.combatants).some((c) => c.side === 'goblin' && inFight(c));
   return !allies ? 'defeat' : !goblins ? 'victory' : null;
 };
+/** Ends the battle at once when one side is gone, unless the caller defers it. */
+function settleOutcome(
+  state: BattleState,
+  actorId: string,
+  events: BattleEvent[],
+  defer?: boolean
+) {
+  const outcome = defer ? null : evaluateBattleOutcome(state);
+  state.outcome = outcome;
+  if (!outcome) return;
+  state.phase = 'finished';
+  events.push({ kind: 'turn-ended', actorId, turn: state.turn, reason: 'battle-finished' });
+  events.push({ kind: 'finished', outcome });
+}
 export function applyBattleCommand(
   input: BattleState,
   command: BattleCommand,
@@ -129,7 +156,16 @@ export function applyBattleCommand(
       hit = roll < hitChance(actor.agility, target.agility);
     }
     const damage = hit ? actor.attack : 0;
+    const before = target.hp;
     target.hp = Math.max(0, target.hp - damage);
+    if (hit && target.hp > 0) {
+      shakeNerve(target, NERVE_LOSS.hit);
+      const badly = (hp: number) => hp * 3 < target.maxHp;
+      if (badly(target.hp) && !badly(before)) shakeNerve(target, NERVE_LOSS.badlyHurt);
+    }
+    if (target.hp === 0)
+      for (const ally of Object.values(state.combatants))
+        if (ally.side === target.side && inFight(ally)) shakeNerve(ally, NERVE_LOSS.allyFell);
     events.push({
       kind: 'attack',
       actorId: actor.id,
@@ -138,24 +174,22 @@ export function applyBattleCommand(
       damage,
       remainingHp: target.hp
     });
-    if (target.hp === 0) {
-      state.outcome = options.deferOutcome ? null : evaluateBattleOutcome(state);
-      if (state.outcome) {
-        state.phase = 'finished';
-        events.push({
-          kind: 'turn-ended',
-          actorId: actor.id,
-          turn: state.turn,
-          reason: 'battle-finished'
-        });
-      }
-      if (state.outcome) events.push({ kind: 'finished', outcome: state.outcome });
+    if (target.hp === 0) settleOutcome(state, actor.id, events, options.deferOutcome);
+  } else if (command.kind === 'flee') {
+    if (!canFlee(state, actor.id))
+      return { state: input, error: 'Flee only from the battlefield edge', events: [] };
+    actor.fled = true;
+    events.push({ kind: 'fled', actorId: actor.id });
+    settleOutcome(state, actor.id, events, options.deferOutcome);
+    if (!state.outcome) {
+      state.phase = 'between-turns';
+      events.push({ kind: 'turn-ended', actorId: actor.id, turn: state.turn, reason: 'fled' });
     }
   } else {
     state.phase = 'between-turns';
     events.push({ kind: 'turn-ended', actorId: actor.id, turn: state.turn, reason: 'manual' });
   }
-  if (command.kind !== 'end-turn' && !state.outcome && actor.ap === 0 && actor.mp === 0) {
+  if (state.phase === 'acting' && !state.outcome && actor.ap === 0 && actor.mp === 0) {
     state.phase = 'between-turns';
     events.push({ kind: 'turn-ended', actorId: actor.id, turn: state.turn, reason: 'exhausted' });
   }

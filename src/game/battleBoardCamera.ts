@@ -1,3 +1,4 @@
+import { inFight } from './battle/presence';
 import type { BattleState } from './battle/types';
 import { BATTLE_RENDER_PADDING, BATTLE_TILE_SIZE } from './battleRendering';
 
@@ -48,7 +49,7 @@ export function battleCameraCenteredOnCombatants(
   state: Pick<BattleState, 'combatants'>,
   viewport: { width: number; height: number }
 ): { x: number; y: number } | undefined {
-  const actors = Object.values(state.combatants).filter((c) => c.hp > 0);
+  const actors = Object.values(state.combatants).filter(inFight);
   if (!actors.length) return undefined;
   const left = Math.min(...actors.map((c) => c.position.col));
   const right = Math.max(...actors.map((c) => c.position.col + 1));

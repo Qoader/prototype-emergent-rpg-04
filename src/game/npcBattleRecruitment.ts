@@ -93,7 +93,7 @@ export function createNpcBattleRecruitment(options: RecruitmentOptions) {
         npcs[kind].forEachActor((id, tile) => {
           if (isCommitted(id)) return;
           const battle = registry.at(tile);
-          if (battle) enlist(battle.id, id, kind);
+          if (battle && !registry.hasFled(battle.id, id)) enlist(battle.id, id, kind);
         });
     for (const contact of findTileContacts(adventurers, goblins, isCommitted)) {
       const [leadAdventurer, ...otherAdventurers] = contact.adventurers;
@@ -119,7 +119,7 @@ export function createNpcBattleRecruitment(options: RecruitmentOptions) {
           battles,
           radius === undefined ? undefined : radius ** 2
         );
-        if (!response) return;
+        if (!response || registry.hasFled(response.battle.id, id)) return;
         const { battle, route, distance } = response;
         if (npcs[kind].respondToBattleFor(id, battle.id, battle.tile, route))
           registry.queue(battle.id, arrivalFor(id, kind), distance ? 'traveling' : 'waiting');

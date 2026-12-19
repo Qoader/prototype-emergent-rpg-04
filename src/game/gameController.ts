@@ -95,6 +95,11 @@ const VITALS_INTERVAL_SECONDS = 1;
 const HUNGRY_HUNT_BONUS = 4;
 /** Goblins rest (heal) this close to their nest. */
 const NEST_REST_RADIUS = 3;
+/** Nerve an NPC gains for fighting near home (goblins within this many tiles of the nest). */
+const HOME_NERVE_BONUS = 2;
+const NEST_DEFENCE_RADIUS = 6;
+/** World seconds after escaping during which goblins neither chase nor engage the player. */
+const ESCAPE_GRACE_SECONDS = 10;
 /** Battle commands always defer turn and outcome to the controller's boundary. */
 const DEFERRED = { deferTurn: true, deferOutcome: true } as const;
 const unavailable = { ok: false as const, error: 'unavailable' as const };
@@ -149,7 +154,22 @@ export function createGameController(
     consumeRation: (id) => consume(id, 'ration'),
     consumeBandage: (id) => consume(id, 'bandage')
   });
-  const profileFor = (id: string, kind: BattleArrival['kind']) => stats.combatProfile(id, kind);
+  const npcTile = (id: string, kind: 'adventurer' | 'goblin') => {
+    let found: Point | undefined;
+    (kind === 'goblin' ? goblins : adventurers).forEachActor((actorId, tile) => {
+      if (actorId === id) found = { ...tile };
+    });
+    return found;
+  };
+  /** Battle stats from the stats service; NPCs fighting at home start steadier. */
+  const profileFor = (id: string, kind: BattleArrival['kind']) => {
+    const profile = stats.combatProfile(id, kind);
+    if (kind === 'player') return profile;
+    const tile = npcTile(id, kind);
+    const home =
+      tile && (kind === 'goblin' ? nearNest(id, tile, NEST_DEFENCE_RADIUS) : inSettlement(tile));
+    return home ? { ...profile, maxNerve: profile.maxNerve + HOME_NERVE_BONUS } : profile;
+  };
   /** Each battle rolls from its own stream, keyed by where and when it began. */
   const battleRng = (tile: Point) =>
     map.combatRolls === false
@@ -267,9 +287,12 @@ export function createGameController(
 
   // Tiles and positions are replaced, never mutated, so live values are safe
   // to share here and avoid a full adventurer snapshot on every step.
+  /** The world step until which a player who escaped is left alone. */
+  let escapeGraceUntil = -1;
+  const inEscapeGrace = () => worldStep < escapeGraceUntil;
   const npcTargets = () => {
     const targets: GoblinTarget[] = [];
-    if (!isCommitted('player'))
+    if (!isCommitted('player') && !inEscapeGrace())
       targets.push({
         id: 'player',
         kind: 'player',
@@ -332,11 +355,13 @@ export function createGameController(
   const resolveContacts = () => {
     if (!isCommitted('player')) {
       const here = registry.at(movement.tile);
-      if (here) {
+      if (here && !registry.hasFled(here.id, 'player')) {
         joinBattle(here);
         return;
       }
-      const goblin = findGoblinContact(movement.tile, goblins, isCommitted);
+      const goblin = inEscapeGrace()
+        ? undefined
+        : findGoblinContact(movement.tile, goblins, isCommitted);
       if (goblin) {
         beginPlayerBattle(goblin);
         return;
@@ -400,6 +425,20 @@ export function createGameController(
     showResult(result);
     return true;
   };
+  /** The player left from an edge: they keep their wounds; allies fight on without them. */
+  const escapePlayer = (value: WorldBattle) => {
+    escapeGraceUntil = worldStep + Math.round(ESCAPE_GRACE_SECONDS / STEP);
+    const result = structuredClone(value.battle);
+    result.outcome = 'escaped';
+    result.phase = 'finished';
+    const outcome = evaluateBattleOutcome(value.battle);
+    if (outcome) {
+      value.battle.outcome = outcome;
+      value.battle.phase = 'finished';
+      aftermath.dissolve(value);
+    } else if (value.battle.phase === 'between-turns') advanceTurn(value.battle, []);
+    showResult(result);
+  };
   /** Between turns: admit reinforcements, then finish the battle or start the next turn. */
   const resolveTurnBoundary = (value: WorldBattle) => {
     admit(value);
@@ -433,6 +472,7 @@ export function createGameController(
     value.battle = transition.state;
     let lethalAttack = false;
     let turnEnded = false;
+    let playerFled = false;
     let move: BattleMoveEvent | undefined;
     for (const event of transition.events) {
       if (event.kind === 'attack' && event.remainingHp === 0) {
@@ -442,6 +482,10 @@ export function createGameController(
           event.targetId,
           value.battle.combatants[event.targetId]?.kind
         );
+      } else if (event.kind === 'fled') {
+        const combatant = value.battle.combatants[event.actorId];
+        if (combatant) aftermath.retreat(value, combatant);
+        if (event.actorId === 'player') playerFled = true;
       } else if (event.kind === 'turn-ended') turnEnded = true;
       else if (event.kind === 'move') move ??= event;
     }
@@ -452,6 +496,10 @@ export function createGameController(
     // the world before showing the result.
     const shouldAdvanceWorld = advanceWorldOnBoundary && !lethalAttack;
     if (visible && move) playback.begin(value.id, move);
+    if (visible && playerFled) {
+      escapePlayer(value);
+      return true;
+    }
     if (visible && removeDefeatedPlayer(value)) return true;
     if (!turnEnded && !lethalAttack) return true;
     if (visible && move) {
@@ -496,11 +544,9 @@ export function createGameController(
   let vitalsClock = 0;
   const activities = new Map<string, Activity>();
   const inSettlement = (tile: Point) => reader.getTile(tile)?.settlementId !== undefined;
-  const nearNest = (id: string, tile: Point) => {
+  const nearNest = (id: string, tile: Point, radius = NEST_REST_RADIUS) => {
     const nest = goblinNest.get(id);
-    return Boolean(
-      nest && (nest.col - tile.col) ** 2 + (nest.row - tile.row) ** 2 <= NEST_REST_RADIUS ** 2
-    );
+    return Boolean(nest && (nest.col - tile.col) ** 2 + (nest.row - tile.row) ** 2 <= radius ** 2);
   };
   /** Advances vitals once per interval. Actors committed to a battle stay frozen. */
   const advanceVitals = (dt: number) => {

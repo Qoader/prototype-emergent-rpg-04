@@ -1,5 +1,6 @@
+import { inFight } from './battle/presence';
 import { reachable } from './battle/grid';
-import { canAttack } from './battle/legality';
+import { canAttack, canFlee } from './battle/legality';
 import type { BattleState } from './battle/types';
 import type { Point } from './types';
 import { tileKey } from './worldCoordinates';
@@ -7,6 +8,8 @@ import { tileKey } from './worldCoordinates';
 export type BattlePlayerOptions = {
   /** The player may issue a command right now. */
   canAct: boolean;
+  /** The player stands on the battlefield edge and may leave the battle. */
+  canFlee: boolean;
   /** Every tile the player could walk to this turn, keyed by `tileKey`, with its MP cost. */
   reachableCells: Map<string, { point: Point; distance: number }>;
   movementTargets: Point[];
@@ -24,7 +27,7 @@ export function battlePlayerOptions(
   const canAct = Boolean(
     battle &&
     player &&
-    player.hp > 0 &&
+    inFight(player) &&
     !battle.outcome &&
     battle.activeId === 'player' &&
     !busy &&
@@ -45,6 +48,7 @@ export function battlePlayerOptions(
       : [];
   return {
     canAct,
+    canFlee: Boolean(battle && canAct && canFlee(battle, 'player')),
     reachableCells,
     movementTargets,
     attackTargets,
@@ -56,5 +60,5 @@ export function battlePlayerOptions(
 /** The first living goblin, shown in the header and targeted by default. */
 export const leadEnemy = (battle: BattleState | null) =>
   battle
-    ? Object.values(battle.combatants).find((c) => c.side === 'goblin' && c.hp > 0)
+    ? Object.values(battle.combatants).find((c) => c.side === 'goblin' && inFight(c))
     : undefined;

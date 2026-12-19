@@ -26,8 +26,12 @@ export type BattleCombatant = {
   /** Morale: an AI combatant at 0 tries to leave the battle. */
   nerve: number;
   maxNerve: number;
+  /** Left the battlefield from an edge cell; out of the fight but alive. */
+  fled?: boolean;
 };
 export type BattleOutcome = 'victory' | 'defeat';
+/** How a battle ended for the player: 'escaped' only labels a result screen. */
+export type BattleResultOutcome = BattleOutcome | 'escaped';
 export type BattleNotice = { message: string; revision: number; role: 'status' };
 export type BattleState = {
   width: number;
@@ -36,7 +40,7 @@ export type BattleState = {
   turnOrder: string[];
   activeId: string;
   turn: number;
-  outcome: BattleOutcome | null;
+  outcome: BattleResultOutcome | null;
   phase: 'acting' | 'between-turns' | 'finished';
   log: BattleEvent[];
   /** Seeded uint32 state for hit rolls. Absent: every attack hits (scripted fixtures). */
@@ -54,6 +58,7 @@ export type BattleScene = {
 export type BattleCommand =
   | { kind: 'move'; actorId: string; destination: Point }
   | { kind: 'attack'; actorId: string; targetId: string }
+  | { kind: 'flee'; actorId: string }
   | { kind: 'end-turn'; actorId: string };
 export type BattleEvent =
   | { kind: 'move'; actorId: string; from: Point; to: Point; cost: number; path: Point[] }
@@ -71,9 +76,10 @@ export type BattleEvent =
       kind: 'turn-ended';
       actorId: string;
       turn: number;
-      reason: 'manual' | 'exhausted' | 'battle-finished';
+      reason: 'manual' | 'exhausted' | 'battle-finished' | 'fled';
     }
   | { kind: 'combatant-joined'; actorId: string; position: Point; eligibleFromRound: number }
+  | { kind: 'fled'; actorId: string }
   | { kind: 'finished'; outcome: BattleOutcome };
 export type BattleTransition =
   { state: BattleState; events: BattleEvent[] } | { state: BattleState; error: string; events: [] };

@@ -1,3 +1,4 @@
+import { inFight } from './battle/presence';
 import { Application, Container } from 'pixi.js';
 import { createGoblinSprite, createPlayerSprite } from './playerSprite';
 import type { PlayerSprite } from './playerSprite';
@@ -118,7 +119,7 @@ export function createBattleRuntime(
     resource: CharacterAnimationState | undefined,
     nowMs: number
   ): CharacterAnimationState | undefined => {
-    if (!combatant || !pose || combatant.hp <= 0) {
+    if (!combatant || !pose || !inFight(combatant)) {
       sprite.view.visible = false;
       return undefined;
     }

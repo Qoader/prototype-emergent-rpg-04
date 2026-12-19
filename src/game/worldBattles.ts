@@ -2,6 +2,7 @@ import type { Point } from './types';
 import type { BattleState } from './battle/types';
 import type { BattleArrival } from './battle/reinforcements';
 import type { BattleCombatant } from './battle/types';
+import { inFight } from './battle/presence';
 
 export type BattleId = `battle-${number}`;
 export type BattleMemberStage = 'traveling' | 'waiting' | 'participating';
@@ -34,6 +35,8 @@ export function createWorldBattleRegistry() {
   const battles = new Map<BattleId, WorldBattle>();
   const byTile = new Map<number, BattleId>();
   const membership = new Map<string, { battleId: BattleId; stage: BattleMemberStage }>();
+  /** Actors who fled each battle; they never rejoin it, even standing on its tile. */
+  const fled = new Map<BattleId, Set<string>>();
   const create = (tile: Point, battle: BattleState): WorldBattle => {
     const existing = byTile.get(tileKey(tile));
     if (existing) return battles.get(existing)!;
@@ -49,6 +52,7 @@ export function createWorldBattleRegistry() {
     const battle = battles.get(id);
     if (!battle) return undefined;
     battles.delete(id);
+    fled.delete(id);
     byTile.delete(tileKey(battle.tile));
     for (const [actorId, value] of membership)
       if (value.battleId === id) membership.delete(actorId);
@@ -66,6 +70,15 @@ export function createWorldBattleRegistry() {
     if (value) value.stage = stage;
   };
   const release = (actorId: string) => membership.delete(actorId);
+  /** Releases an actor that fled and bars it from rejoining that battle. */
+  const markFled = (id: BattleId, actorId: string) => {
+    membership.delete(actorId);
+    if (!battles.has(id)) return;
+    let set = fled.get(id);
+    if (!set) fled.set(id, (set = new Set()));
+    set.add(actorId);
+  };
+  const hasFled = (id: BattleId, actorId: string) => fled.get(id)?.has(actorId) ?? false;
   const summaries = (): BattleSummary[] =>
     [...battles.values()].map((value) => {
       let adventurers = 0;
@@ -76,7 +89,7 @@ export function createWorldBattleRegistry() {
       // Object insertion order is the admission order. It remains stable across
       // turns, unlike turnOrder, so a surviving representative never flickers.
       for (const combatant of Object.values(value.battle.combatants)) {
-        if (combatant.hp <= 0) continue;
+        if (!inFight(combatant)) continue;
         const representative = { id: combatant.id, kind: combatant.kind };
         if (combatant.side === 'player') {
           if (combatant.kind === 'adventurer') {
@@ -95,7 +108,9 @@ export function createWorldBattleRegistry() {
         tile: { ...value.tile },
         adventurers,
         goblins,
-        playerParticipating: Boolean(value.battle.combatants.player?.hp > 0),
+        playerParticipating: Boolean(
+          value.battle.combatants.player && inFight(value.battle.combatants.player)
+        ),
         representatives: { allied, opposing },
         clashing:
           value.battle.outcome === null &&
@@ -109,6 +124,8 @@ export function createWorldBattleRegistry() {
     queue,
     setStage,
     release,
+    markFled,
+    hasFled,
     get: (id: BattleId) => battles.get(id),
     at: (tile: Point) => {
       if (!battles.size) return undefined;

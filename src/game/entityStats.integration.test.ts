@@ -88,4 +88,45 @@ describe('persistent entity stats', () => {
     expect(c.battle?.combatants['goblin-n-1']).toBeUndefined();
     expect(c.battles.membership('goblin-n-1')).toBeUndefined();
   });
+
+  it('lets a broken goblin flee, sends it home, and never re-enlists it', () => {
+    const c = createGameController(nestMap());
+    c.tick(1 / 60);
+    // The adjacent nest goblins answer the battle during the player's turn.
+    c.dispatchBattle({ kind: 'end-turn', actorId: 'player' });
+    const battle = c.battles.all()[0]!;
+    expect(battle.battle.activeId).toBe('goblin-n-0');
+    const runner = battle.battle.combatants['goblin-n-0']!;
+    runner.nerve = 0;
+    runner.position = { col: 9, row: 4 };
+    c.tick(0.9);
+    expect(battle.battle.combatants['goblin-n-0']!.fled).toBe(true);
+    expect(c.battles.membership('goblin-n-0')).toBeUndefined();
+    expect(c.battles.hasFled(battle.id, 'goblin-n-0')).toBe(true);
+    // It stands on the battle tile, which would normally enlist it again.
+    for (let turn = 0; turn < 3 && c.mode === 'battle'; turn++) {
+      if (c.battle?.activeId === 'player')
+        c.dispatchBattle({ kind: 'end-turn', actorId: 'player' });
+      c.tick(0.9);
+    }
+    expect(c.battles.membership('goblin-n-0')).toBeUndefined();
+  });
+
+  it('lets the player escape from an edge with their wounds and a head start', () => {
+    const c = createGameController(nestMap());
+    c.tick(1 / 60);
+    const battle = c.battle!;
+    battle.combatants.player.position = { col: 0, row: 4 };
+    battle.combatants.player.hp = 6;
+    expect(c.dispatchBattle({ kind: 'flee', actorId: 'player' })).toBe(true);
+    expect(c.mode).toBe('result');
+    expect(c.battle?.outcome).toBe('escaped');
+    expect(c.statsFor('player')!.vitals.hp).toBe(6);
+    c.continueFromResult();
+    // The goblin still shares the player's tile, but the escape grace holds it off.
+    c.tick(1 / 60);
+    expect(c.mode).toBe('exploration');
+    for (let i = 0; i < 9 * 60; i++) c.tick(1 / 60);
+    expect(c.mode).toBe('exploration');
+  });
 });

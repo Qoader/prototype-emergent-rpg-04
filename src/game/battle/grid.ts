@@ -5,10 +5,13 @@ import {
   tileKey as key
 } from '../worldCoordinates';
 import type { BattleState } from './types';
+import { inFight } from './presence';
 export const inBounds = (state: Pick<BattleState, 'width' | 'height'>, p: Point) =>
   p.col >= 0 && p.row >= 0 && p.col < state.width && p.row < state.height;
 export const occupied = (state: BattleState, p: Point, ignoreId?: string) =>
-  Object.values(state.combatants).some((c) => c.id !== ignoreId && c.hp > 0 && same(c.position, p));
+  Object.values(state.combatants).some(
+    (c) => c.id !== ignoreId && inFight(c) && same(c.position, p)
+  );
 export function reachable(
   state: BattleState,
   actorId: string
@@ -56,4 +59,4 @@ export function search(state: BattleState, actorId: string) {
 export const distance = (a: Point, b: Point) => Math.abs(a.col - b.col) + Math.abs(a.row - b.row);
 /** The living combatant standing on `p`, if any. */
 export const combatantAt = (state: Pick<BattleState, 'combatants'>, p: Point) =>
-  Object.values(state.combatants).find((c) => c.hp > 0 && same(c.position, p));
+  Object.values(state.combatants).find((c) => inFight(c) && same(c.position, p));

@@ -1,5 +1,6 @@
 <script lang="ts">
   /* global PointerEvent, ResizeObserver */
+  import { inFight } from '../game/battle/presence';
   import type { GameSnapshot, GameController } from '../game/gameController';
   import { onMount, tick } from 'svelte';
   import { createBattleRuntime } from '../game/battleRuntime';
@@ -162,7 +163,7 @@
   $: if (
     !selectedEnemyId ||
     !battle?.combatants[selectedEnemyId] ||
-    battle.combatants[selectedEnemyId]?.hp <= 0
+    !inFight(battle.combatants[selectedEnemyId]!)
   )
     selectedEnemyId = goblin?.id;
   const attack = () => {
@@ -198,6 +199,9 @@
   const endTurn = () => {
     if (canAct) dispatch({ kind: 'end-turn', actorId: 'player' });
   };
+  const flee = () => {
+    if (options.canFlee) dispatch({ kind: 'flee', actorId: 'player' });
+  };
 </script>
 
 {#if battle}
@@ -220,8 +224,8 @@
         {#each battle.turnOrder as id (id)}
           {@const combatant = battle.combatants[id]}
           {#if combatant}
-            <li class:active={id === battle.activeId} class:dead={combatant.hp <= 0}>
-              {combatantName(combatant.kind)}
+            <li class:active={id === battle.activeId} class:dead={!inFight(combatant)}>
+              {combatantName(combatant.kind)}{combatant.fled ? ' (fled)' : ''}
               · HP {combatant.hp}/{combatant.maxHp} · AP/MP {combatant.ap}/{combatant.mp}
               {#if combatant.eligibleFromRound > battle.turn}
                 (joins round {combatant.eligibleFromRound}){/if}
@@ -326,6 +330,11 @@
             class="secondary"
             disabled={!canAct}
             on:click={endTurn}>End Turn</button
+          ><button
+            class="secondary"
+            disabled={!options.canFlee}
+            title="Leave the battle from an edge tile"
+            on:click={flee}>Flee</button
           >{:else}<button
             bind:this={continueButton}
             class="primary continue"

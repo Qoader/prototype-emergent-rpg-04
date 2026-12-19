@@ -39,6 +39,11 @@ export function reduceBattleNotice(
       const outcome = event.outcome === 'victory' ? 'Victory!' : 'Defeat.';
       message = events.some((item) => item.kind === 'attack') ? `${message} ${outcome}` : outcome;
     }
+    if (event.kind === 'fled')
+      message =
+        event.actorId === 'player'
+          ? 'You flee the battle.'
+          : `${event.actorId.startsWith('adventurer-') ? 'An adventurer' : 'A goblin'} flees the battle.`;
     if (event.kind === 'combatant-joined')
       message = `${event.actorId.startsWith('adventurer-') ? 'An adventurer' : 'A goblin'} joins the battle and acts next round.`;
   }

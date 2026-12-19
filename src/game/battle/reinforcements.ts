@@ -3,6 +3,7 @@ import { tileKey as key } from '../worldCoordinates';
 import { createCombatant } from './rules';
 import type { CombatProfile } from '../stats/actorStats';
 import type { BattleCombatant, BattleEvent, BattleState } from './types';
+import { inFight } from './presence';
 
 /** The battlefield edge a reinforcement enters from. */
 export type ApproachEdge = 'north' | 'east' | 'south' | 'west';
@@ -51,7 +52,7 @@ export function admitReinforcements(
   )) {
     const occupied = new Set(
       Object.values(state.combatants)
-        .filter((c) => c.hp > 0)
+        .filter(inFight)
         .map((c) => key(c.position))
     );
     let position: Point | undefined;
