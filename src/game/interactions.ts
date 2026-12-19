@@ -7,7 +7,14 @@ export type InteractionState =
   | { kind: 'none' }
   | { kind: 'menu'; tile: Point }
   | { kind: 'searching'; tile: Point; elapsed: number; duration: number }
-  | { kind: 'results'; tile: Point; found: ItemStack[]; foundAny: boolean };
+  | {
+      kind: 'results';
+      tile: Point;
+      found: ItemStack[];
+      foundAny: boolean;
+      /** The Searching level this search reached, when it rose. */
+      searchingLevelUp?: number;
+    };
 
 export type RandomSource = () => number;
 

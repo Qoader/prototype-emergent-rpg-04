@@ -91,4 +91,24 @@ describe('exploration actions', () => {
     expect(actions.useItem('bandage')).toMatchObject({ ok: false, error: 'missing-item' });
     expect(actions.useItem('rope')).toMatchObject({ ok: false, error: 'unusable' });
   });
+
+  it('practises Searching once per tile and reports a level-up in the results', () => {
+    const { actions, stats, movement } = setup();
+    const search = () => {
+      actions.dismiss();
+      actions.tapTile(movement.tile);
+      expect(actions.beginSearch()).toBe(true);
+      actions.advanceSearchStep(SEARCH_DURATION_SECONDS);
+      return actions.state();
+    };
+    expect(search()).not.toHaveProperty('searchingLevelUp');
+    expect(stats.snapshot('player')!.skills.searching.xp).toBe(1);
+    // Searching the same tile again teaches nothing.
+    search();
+    expect(stats.snapshot('player')!.skills.searching.xp).toBe(1);
+    stats.practice('player', 'searching', 18);
+    movement.tile = { col: 2, row: 1 };
+    expect(search()).toMatchObject({ kind: 'results', searchingLevelUp: 1 });
+    expect(stats.skillLevel('player', 'searching')).toBe(1);
+  });
 });

@@ -46,4 +46,10 @@ describe('derived stats', () => {
     expect(speedFactorFor(ARCHETYPES.player)).toBe(1);
     expect(speedFactorFor(ARCHETYPES.player, 'heavy', true)).toBeCloseTo(0.45);
   });
+  it('adds the skill bonus to the hit chance inside the clamp', () => {
+    expect(hitChance(5, 5, 0.1)).toBeCloseTo(0.9);
+    expect(hitChance(5, 5, -0.1)).toBeCloseTo(0.7);
+    expect(hitChance(6, 5, 0.15)).toBe(0.95);
+    expect(hitChance(5, 6, -0.5)).toBe(0.5);
+  });
 });

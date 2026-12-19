@@ -153,7 +153,8 @@ export function applyBattleCommand(
     if (state.rng !== undefined) {
       const [next, roll] = stepRandom(state.rng);
       state.rng = next;
-      hit = roll < hitChance(actor.agility, target.agility);
+      const skillBonus = (actor.hitBonus ?? 0) - (target.dodgeBonus ?? 0);
+      hit = roll < hitChance(actor.agility, target.agility, skillBonus);
     }
     const damage = hit ? actor.attack : 0;
     const before = target.hp;

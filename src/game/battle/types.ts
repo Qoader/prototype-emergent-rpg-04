@@ -21,6 +21,10 @@ export type BattleCombatant = {
   /** Drives hit and dodge chances. */
   agility: number;
   wits: number;
+  /** Melee skill: added to this combatant's hit chance. Absent counts as 0. */
+  hitBonus?: number;
+  /** Evasion skill: subtracted from attackers' hit chance. Absent counts as 0. */
+  dodgeBonus?: number;
   /** Persistent stamina carried in from the world; attacks spend it. */
   stamina: number;
   /** Morale: an AI combatant at 0 tries to leave the battle. */

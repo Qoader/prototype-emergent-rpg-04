@@ -90,6 +90,8 @@ export type WorldMap = {
   combatRolls?: false;
   /** Test-only: give every NPC its archetype attributes, without seeded variation. */
   statVariation?: false;
+  /** Test-only: skills never gain XP, so fixtures keep exact HP, attack and timings. */
+  skillProgression?: false;
   /** Test-only: end the scripted encounter population after its outcome. */
   removeGoblinsAfterBattle?: boolean;
 };

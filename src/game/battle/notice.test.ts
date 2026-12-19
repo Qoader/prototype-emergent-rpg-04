@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialBattleNotice, reduceBattleNotice } from './notice';
+import { announceLevelUps, initialBattleNotice, reduceBattleNotice } from './notice';
 
 describe('battle notice presentation reducer', () => {
   it('summarizes actions and ignores bare handoffs', () => {
@@ -52,5 +52,19 @@ describe('battle notice presentation reducer', () => {
       ]).message;
     expect(attack(true)).toBe('You attack the goblin for 4 damage.');
     expect(attack(false)).toBe('You attack the goblin and miss.');
+  });
+  it('appends the player’s skill level-ups', () => {
+    const initial = initialBattleNotice();
+    expect(announceLevelUps(initial, [])).toBe(initial);
+    expect(
+      announceLevelUps(initial, [
+        { skill: 'melee', level: 2 },
+        { skill: 'toughness', level: 1 }
+      ])
+    ).toEqual({
+      message: 'Battle begins. Your turn. Melee rose to 2. Toughness rose to 1.',
+      revision: 1,
+      role: 'status'
+    });
   });
 });

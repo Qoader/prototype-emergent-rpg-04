@@ -19,6 +19,21 @@ import {
   type LoadTier
 } from './derived';
 import {
+  emptySkills,
+  evasionDodgeBonus,
+  levelFor,
+  meleeAttackBonus,
+  meleeHitBonus,
+  searchFindBonus,
+  searchTimeFactor,
+  SKILL_IDS,
+  toughnessHpBonus,
+  xpForLevel,
+  MAX_SKILL_LEVEL,
+  type SkillId,
+  type SkillXp
+} from './skills';
+import {
   BANDAGE_HEAL,
   fullVitals,
   HUNGRY_SATIETY,
@@ -33,8 +48,26 @@ import {
 /** What a battle needs to build one combatant. */
 export type CombatProfile = Pick<
   BattleCombatant,
-  'attack' | 'maxHp' | 'hp' | 'maxAp' | 'maxMp' | 'agility' | 'wits' | 'maxNerve' | 'stamina'
+  | 'attack'
+  | 'maxHp'
+  | 'hp'
+  | 'maxAp'
+  | 'maxMp'
+  | 'agility'
+  | 'wits'
+  | 'maxNerve'
+  | 'stamina'
+  | 'hitBonus'
+  | 'dodgeBonus'
 >;
+export type SkillProgress = {
+  level: number;
+  xp: number;
+  /** Total XP at which the next level starts; null at the level cap. */
+  nextLevelXp: number | null;
+};
+/** A skill that rose a level through practice. */
+export type LevelUp = { actorId: string; skill: SkillId; level: number };
 export type LoadSnapshot = { weightGrams: number; capacityGrams: number; tier: LoadTier };
 export type ActorStatsSnapshot = {
   kind: ActorKind;
@@ -52,14 +85,23 @@ export type ActorStatsSnapshot = {
   };
   vitals: { hp: number; stamina: number; satiety: number; satietyMax: number };
   load: LoadSnapshot;
+  skills: Record<SkillId, SkillProgress>;
   starving: boolean;
   fatigued: boolean;
 };
-type ActorRecord = { id: string; kind: ActorKind; attributes: Attributes; vitals: Vitals };
+type ActorRecord = {
+  id: string;
+  kind: ActorKind;
+  attributes: Attributes;
+  vitals: Vitals;
+  skills: SkillXp;
+};
 type StatsOptions = {
   seed: number;
   /** Seeded per-NPC attribute variation; off for deterministic fixtures. */
   variation?: boolean;
+  /** Skills gain XP through practice; off for fixtures that assert exact numbers. */
+  skillProgression?: boolean;
   /** Current carried weight and capacity, when the actor has an inventory. */
   load?: (id: string) => { weightGrams: number; capacityGrams: number } | undefined;
   /** Removes one ration from the actor's inventory; true when one was eaten. */
@@ -92,6 +134,10 @@ export function createActorStatsService(options: StatsOptions) {
     isStarving(record.vitals)
       ? { ...record.attributes, might: Math.max(1, record.attributes.might - 1) }
       : record.attributes;
+  const level = (record: ActorRecord, skill: SkillId) => levelFor(record.skills[skill]);
+  /** Max HP: grit plus Toughness. */
+  const maxHpOf = (record: ActorRecord) =>
+    maxHpFor(record.attributes) + toughnessHpBonus(level(record, 'toughness'));
   const loadOf = (record: ActorRecord): LoadSnapshot => {
     const load = options.load?.(record.id);
     const capacityGrams = load?.capacityGrams ?? capacityGramsFor(record.attributes);
@@ -99,14 +145,14 @@ export function createActorStatsService(options: StatsOptions) {
     return { weightGrams, capacityGrams, tier: loadTier(weightGrams, capacityGrams) };
   };
   const limitsOf = (record: ActorRecord) => ({
-    maxHp: maxHpFor(record.attributes),
+    maxHp: maxHpOf(record),
     maxStamina: maxStaminaFor(record.attributes),
     staminaDrain: loadEffects(loadOf(record).tier).staminaDrain
   });
   const fatigued = (record: ActorRecord) =>
     record.vitals.stamina < maxStaminaFor(record.attributes) * FATIGUE_THRESHOLD;
 
-  const ratio = (record: ActorRecord) => record.vitals.hp / maxHpFor(record.attributes);
+  const ratio = (record: ActorRecord) => record.vitals.hp / maxHpOf(record);
 
   const register = (id: string, kind: ActorKind) => {
     const attributes = rollAttributes(kind, id, options.seed, options.variation ?? true);
@@ -114,32 +160,39 @@ export function createActorStatsService(options: StatsOptions) {
       id,
       kind,
       attributes,
-      vitals: fullVitals({ maxHp: maxHpFor(attributes), maxStamina: maxStaminaFor(attributes) })
+      vitals: fullVitals({ maxHp: maxHpFor(attributes), maxStamina: maxStaminaFor(attributes) }),
+      skills: emptySkills()
     };
     records.set(id, record);
     return record;
   };
+  /** Attack after conditions and Melee. */
+  const attackOf = (record: ActorRecord) =>
+    attackFor(effective(record)) + meleeAttackBonus(level(record, 'melee'));
   const combatProfile = (id: string, kind: ActorKind): CombatProfile => {
     const record = records.get(id);
     if (!record) return archetypeProfile(kind);
     const a = effective(record);
+    const maxHp = maxHpOf(record);
     return {
-      attack: attackFor(a),
-      maxHp: maxHpFor(a),
-      hp: Math.max(1, Math.min(maxHpFor(a), record.vitals.hp)),
+      attack: attackOf(record),
+      maxHp,
+      hp: Math.max(1, Math.min(maxHp, record.vitals.hp)),
       maxAp: maxApFor(),
       maxMp: maxMpFor(a, loadOf(record).tier),
       agility: a.agility,
       wits: a.wits,
       maxNerve: maxNerveFor(a),
-      stamina: record.vitals.stamina
+      stamina: record.vitals.stamina,
+      hitBonus: meleeHitBonus(level(record, 'melee')),
+      dodgeBonus: evasionDodgeBonus(level(record, 'evasion'))
     };
   };
   /** Writes a surviving combatant's condition back to the world. */
   const applyBattleResult = (combatant: Pick<BattleCombatant, 'id' | 'hp' | 'stamina'>) => {
     const record = records.get(combatant.id);
     if (!record || combatant.hp <= 0) return;
-    record.vitals.hp = Math.min(maxHpFor(record.attributes), combatant.hp);
+    record.vitals.hp = Math.min(maxHpOf(record), combatant.hp);
     record.vitals.stamina = Math.max(0, combatant.stamina);
   };
   /** Heals up to max; returns the hit points actually restored. */
@@ -147,7 +200,7 @@ export function createActorStatsService(options: StatsOptions) {
     const record = records.get(id);
     if (!record) return 0;
     const before = record.vitals.hp;
-    record.vitals.hp = Math.min(maxHpFor(record.attributes), before + amount);
+    record.vitals.hp = Math.min(maxHpOf(record), before + amount);
     return record.vitals.hp - before;
   };
   const eat = (id: string, amount = RATION_SATIETY) => {
@@ -174,8 +227,36 @@ export function createActorStatsService(options: StatsOptions) {
         record.vitals.satiety = Math.min(SATIETY_MAX, record.vitals.satiety + RATION_SATIETY);
       // NPCs tend their own wounds; the player chooses when to use a bandage.
       if (record.kind !== 'player' && ratio(record) < 0.5 && options.consumeBandage?.(record.id))
-        record.vitals.hp = Math.min(maxHpFor(record.attributes), record.vitals.hp + BANDAGE_HEAL);
+        record.vitals.hp = Math.min(maxHpOf(record), record.vitals.hp + BANDAGE_HEAL);
     }
+  };
+  const searchSecondsOf = (record: ActorRecord) =>
+    searchSecondsFor(record.attributes) * searchTimeFactor(level(record, 'searching'));
+  const findChanceOf = (record: ActorRecord) =>
+    Math.min(0.95, findChanceFor(record.attributes) + searchFindBonus(level(record, 'searching')));
+  const skillsOf = (record: ActorRecord) => {
+    const skills = {} as Record<SkillId, SkillProgress>;
+    for (const skill of SKILL_IDS) {
+      const current = level(record, skill);
+      skills[skill] = {
+        level: current,
+        xp: record.skills[skill],
+        nextLevelXp: current < MAX_SKILL_LEVEL ? xpForLevel(current + 1) : null
+      };
+    }
+    return skills;
+  };
+  /**
+   * Adds practice XP. Returns the new level when the skill rose, otherwise
+   * undefined. A bigger maximum (Toughness) leaves current HP where it is.
+   */
+  const practice = (id: string, skill: SkillId, xp: number): LevelUp | undefined => {
+    const record = records.get(id);
+    if (!record || xp <= 0 || options.skillProgression === false) return undefined;
+    const before = level(record, skill);
+    record.skills[skill] += xp;
+    const after = level(record, skill);
+    return after > before ? { actorId: id, skill, level: after } : undefined;
   };
   const snapshot = (id: string): ActorStatsSnapshot | undefined => {
     const record = records.get(id);
@@ -186,14 +267,14 @@ export function createActorStatsService(options: StatsOptions) {
       kind: record.kind,
       attributes: { ...record.attributes },
       derived: {
-        attack: attackFor(a),
-        maxHp: maxHpFor(a),
+        attack: attackOf(record),
+        maxHp: maxHpOf(record),
         maxAp: maxApFor(),
         maxMp: maxMpFor(a, load.tier),
         maxStamina: maxStaminaFor(a),
         initiative: initiativeFor(a),
         noticeRadius: noticeRadiusFor(a),
-        searchSeconds: searchSecondsFor(a),
+        searchSeconds: searchSecondsOf(record),
         capacityGrams: capacityGramsFor(record.attributes)
       },
       vitals: {
@@ -203,6 +284,7 @@ export function createActorStatsService(options: StatsOptions) {
         satietyMax: SATIETY_MAX
       },
       load,
+      skills: skillsOf(record),
       starving: isStarving(record.vitals),
       fatigued: fatigued(record)
     };
@@ -250,12 +332,17 @@ export function createActorStatsService(options: StatsOptions) {
       return a ? noticeRadiusFor(a) : 8;
     },
     searchSeconds: (id: string) => {
-      const a = attributesOf(id);
-      return a ? searchSecondsFor(a) : 5;
+      const record = records.get(id);
+      return record ? searchSecondsOf(record) : 5;
     },
     findChance: (id: string) => {
-      const a = attributesOf(id);
-      return a ? findChanceFor(a) : 0.75;
+      const record = records.get(id);
+      return record ? findChanceOf(record) : 0.75;
+    },
+    practice,
+    skillLevel: (id: string, skill: SkillId) => {
+      const record = records.get(id);
+      return record ? level(record, skill) : 0;
     },
     capacityGrams: (id: string) => {
       const a = attributesOf(id);

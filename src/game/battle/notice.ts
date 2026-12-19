@@ -1,3 +1,5 @@
+import type { LevelUp } from '../stats/actorStats';
+import { SKILL_NAMES } from '../stats/skills';
 import type { BattleEvent, BattleNotice } from './types';
 
 export const initialBattleNotice = (): BattleNotice => ({
@@ -57,4 +59,16 @@ export function reduceBattleNotice(
   return message === previous.message
     ? previous
     : { message, revision: previous.revision + 1, role: 'status' };
+}
+
+/** Appends the player's skill level-ups to a notice. */
+export function announceLevelUps(
+  notice: BattleNotice,
+  levelUps: readonly Pick<LevelUp, 'skill' | 'level'>[]
+): BattleNotice {
+  if (!levelUps.length) return notice;
+  const text = levelUps
+    .map((levelUp) => `${SKILL_NAMES[levelUp.skill]} rose to ${levelUp.level}.`)
+    .join(' ');
+  return { message: `${notice.message} ${text}`, revision: notice.revision + 1, role: 'status' };
 }

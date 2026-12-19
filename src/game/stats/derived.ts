@@ -29,9 +29,12 @@ export const maxStaminaFor = (a: Pick<Attributes, 'grit'>) => 10 + 2 * a.grit;
 export const maxNerveFor = (a: Pick<Attributes, 'grit' | 'courage'>) =>
   Math.max(1, 2 + a.grit + a.courage);
 
-/** Chance that an attack lands, from the attacker's and defender's agility. */
-export const hitChance = (attackerAgility: number, defenderAgility: number) =>
-  Math.min(0.95, Math.max(0.5, 0.8 + 0.05 * (attackerAgility - defenderAgility)));
+/**
+ * Chance that an attack lands, from the attacker's and defender's agility.
+ * `skillBonus` is the attacker's Melee bonus minus the defender's Evasion bonus.
+ */
+export const hitChance = (attackerAgility: number, defenderAgility: number, skillBonus = 0) =>
+  Math.min(0.95, Math.max(0.5, 0.8 + 0.05 * (attackerAgility - defenderAgility) + skillBonus));
 
 export function loadTier(weightGrams: number, capacityGrams: number): LoadTier {
   if (capacityGrams <= 0) return 'heavy';

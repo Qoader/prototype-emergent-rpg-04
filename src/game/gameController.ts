@@ -27,7 +27,7 @@ import type {
   BattleEvent,
   BattleTransition
 } from './battle/types';
-import { initialBattleNotice, reduceBattleNotice } from './battle/notice';
+import { announceLevelUps, initialBattleNotice, reduceBattleNotice } from './battle/notice';
 import { createCheckpointTracker } from './checkpoints';
 import {
   createWorldBattleRegistry,
@@ -51,6 +51,7 @@ import { createSnapshotPublisher } from './snapshotPublisher';
 import { hashString } from './seededRandom';
 import { createActorStatsService, type ActorStatsSnapshot } from './stats/actorStats';
 import type { Activity } from './stats/vitals';
+import { battlePractice } from './stats/skills';
 import { tileCenterInViewport, type WorldViewport } from './worldObservation';
 
 export type GameMode = 'exploration' | 'battle' | 'result';
@@ -145,6 +146,7 @@ export function createGameController(
   const stats = createActorStatsService({
     seed: map.seed ?? 0,
     variation: map.statVariation !== false,
+    skillProgression: map.skillProgression !== false,
     load: (id) => {
       const inventory = inventoryOf(id);
       return inventory
@@ -470,6 +472,10 @@ export function createGameController(
   ) => {
     if ('error' in transition) return false;
     value.battle = transition.state;
+    // Practice first: a fallen NPC's record is removed below.
+    const levelUps = battlePractice(transition.events, value.battle.combatants).flatMap(
+      ({ actorId, skill, xp }) => stats.practice(actorId, skill, xp) ?? []
+    );
     let lethalAttack = false;
     let turnEnded = false;
     let playerFled = false;
@@ -490,7 +496,10 @@ export function createGameController(
       else if (event.kind === 'move') move ??= event;
     }
     if (visible)
-      battleNotice = reduceBattleNotice(battleNotice ?? initialBattleNotice(), transition.events);
+      battleNotice = announceLevelUps(
+        reduceBattleNotice(battleNotice ?? initialBattleNotice(), transition.events),
+        levelUps.filter((levelUp) => levelUp.actorId === 'player')
+      );
     // The player command path advances world time for an ordinary turn
     // boundary. A terminal attack resolves immediately and must not advance
     // the world before showing the result.

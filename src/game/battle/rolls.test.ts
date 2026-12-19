@@ -4,7 +4,7 @@ import { createCombatant } from './rules';
 import { archetypeProfile } from '../stats/actorStats';
 import type { BattleState } from './types';
 
-const duel = (rng?: number, defenderAgility = 6): BattleState => {
+const duel = (rng?: number, defenderAgility = 6, dodgeBonus = 0): BattleState => {
   const player = createCombatant('player', 'player', { col: 4, row: 4 });
   const goblin = createCombatant('g', 'goblin', { col: 5, row: 4 }, 'goblin', {
     ...archetypeProfile('goblin'),
@@ -12,7 +12,8 @@ const duel = (rng?: number, defenderAgility = 6): BattleState => {
     maxHp: 99,
     agility: defenderAgility,
     // Keep the player first in initiative whatever the defender's agility.
-    wits: 10 - defenderAgility
+    wits: 10 - defenderAgility,
+    dodgeBonus
   });
   return createBattle([player, goblin], undefined, rng);
 };
@@ -25,10 +26,10 @@ const attack = (state: BattleState) => {
   if ('error' in transition) throw new Error(transition.error);
   return transition;
 };
-const hits = (seed: number, swings: number, defenderAgility = 6) => {
+const hits = (seed: number, swings: number, defenderAgility = 6, dodgeBonus = 0) => {
   let total = 0;
   for (let i = 0; i < swings; i++) {
-    const result = attack(duel(seed + i * 7919, defenderAgility));
+    const result = attack(duel(seed + i * 7919, defenderAgility, dodgeBonus));
     if (result.events[0]!.kind === 'attack' && result.events[0].hit) total++;
   }
   return total;
@@ -59,6 +60,21 @@ describe('battle hit rolls', () => {
     expect(hits(1, 400) / 400).toBeGreaterThan(0.68);
     expect(hits(1, 400) / 400).toBeLessThan(0.82);
     expect(hits(1, 400, 1)).toBeGreaterThan(hits(1, 400, 10));
+  });
+});
+
+describe('skill bonuses in hit rolls', () => {
+  it('lets the defender’s Evasion lower the hit chance', () => {
+    // Agility alone gives 75%; a 0.25 dodge bonus drops it to the 50% floor.
+    expect(hits(1, 400, 6, 0.25) / 400).toBeLessThan(0.58);
+    expect(hits(1, 400, 6, 0.25)).toBeLessThan(hits(1, 400, 6));
+  });
+  it('lets the attacker’s Melee offset the defender’s Evasion', () => {
+    const state = duel(1, 6, 0.1);
+    state.combatants.player.hitBonus = 0.1;
+    const evenly = attack(state).events[0];
+    const unskilled = attack(duel(1, 6)).events[0];
+    expect(evenly).toEqual(unskilled);
   });
 });
 

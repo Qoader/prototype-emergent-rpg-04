@@ -122,6 +122,9 @@
           </div>
         {/each}
       {:else}<p>{searchResultMessage(interaction)}</p>{/if}
+      {#if interaction.searchingLevelUp}<p class="level-up" role="status">
+          Searching rose to {interaction.searchingLevelUp}.
+        </p>{/if}
       {#if error}<p role="alert">{error}</p>{/if}
       <footer>
         <button type="button" onclick={onSearch}>Search again</button><button

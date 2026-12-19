@@ -77,8 +77,10 @@ export function browserFixtureFromQuery(search: string): BrowserFixture | undefi
   // Exploration fixtures deliberately have no roaming actors: they prove
   // exploration UI without an encounter race before the first interaction.
   if (inventory || searching) map.goblinNests = [];
-  // Browser scenarios assert exact HP and turn counts: no per-NPC stat variation.
+  // Browser scenarios assert exact HP and turn counts: no per-NPC stat variation
+  // and no skill progression.
   map.statVariation = false;
+  map.skillProgression = false;
   map.combatRolls = false;
   if (stability) withGoblinAtSpawn(map);
   const stabilityGoblin = (index: number) => `goblin-${map.goblinNests?.[0]?.id}-${index}`;

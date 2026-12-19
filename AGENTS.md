@@ -96,6 +96,14 @@ fixtures around them.
 - **Every settlement spawns one adventurer at its centre.** A fixture settlement centred
   on the spawn tile puts an adventurer in the player's first battle.
 - A goblin nest must have **exactly three** `spawnTiles` (the type is a 3-tuple).
+- **Skills grow with practice** for every actor (`stats/skills.ts`). Every attack
+  teaches the attacker Melee and the target Evasion and Toughness, so a fixture's
+  HP, attack and hit chance drift once actors have fought. Toughness at level 1
+  needs only 20 damage taken. Set `skillProgression: false` on a fixture map that
+  needs exact numbers across battles; `e2eSessionFixtures.ts` sets it for every
+  browser scenario.
+- Award XP from each transition's `events`, never from `battle.log`: the log keeps
+  only the last 50 entries.
 
 ## Code layout
 

@@ -65,4 +65,39 @@ describe('actor stats service', () => {
     expect(stats.combatProfile('player', 'player').maxMp).toBe(1);
     expect(stats.speedFactor('player')).toBeCloseTo(0.6);
   });
+  it('turns practice into skill levels and their bonuses', () => {
+    const stats = createActorStatsService({ seed: 1, variation: false });
+    stats.register('player', 'player');
+    expect(stats.practice('player', 'melee', 19)).toBeUndefined();
+    expect(stats.practice('player', 'melee', 161)).toEqual({
+      actorId: 'player',
+      skill: 'melee',
+      level: 3
+    });
+    expect(stats.combatProfile('player', 'player')).toMatchObject({
+      attack: 5,
+      hitBonus: 0.045,
+      dodgeBonus: 0
+    });
+    stats.practice('player', 'toughness', 80);
+    expect(stats.snapshot('player')!.derived.maxHp).toBe(14);
+    // A bigger maximum leaves current HP alone; resting fills the rest.
+    expect(stats.vitals('player')!.hp).toBe(12);
+    expect(stats.heal('player', 5)).toBe(2);
+    stats.practice('player', 'searching', 2000);
+    expect(stats.searchSeconds('player')).toBeCloseTo(3.5);
+    expect(stats.findChance('player')).toBeCloseTo(0.95);
+    expect(stats.snapshot('player')!.skills).toMatchObject({
+      melee: { level: 3, xp: 180, nextLevelXp: 320 },
+      searching: { level: 10, nextLevelXp: null },
+      evasion: { level: 0, xp: 0, nextLevelXp: 20 }
+    });
+  });
+  it('gains nothing with skill progression off', () => {
+    const stats = createActorStatsService({ seed: 1, skillProgression: false });
+    stats.register('player', 'player');
+    expect(stats.practice('player', 'toughness', 500)).toBeUndefined();
+    expect(stats.skillLevel('player', 'toughness')).toBe(0);
+    expect(stats.snapshot('player')!.derived.maxHp).toBe(12);
+  });
 });

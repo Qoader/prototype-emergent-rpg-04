@@ -5,6 +5,7 @@
   import type { InventorySnapshot, ItemId, InventoryResult } from '../game/inventory/types';
   import type { ActorStatsSnapshot } from '../game/stats/actorStats';
   import { ITEM_EFFECTS } from '../game/stats/itemEffects';
+  import { SKILL_IDS, SKILL_NAMES } from '../game/stats/skills';
   import ItemIcon from './ItemIcon.svelte';
   let {
     open,
@@ -101,6 +102,19 @@
           .maxMp} · Stamina {Math.floor(stats.vitals.stamina)}/{stats.derived.maxStamina} · Food {stats
           .vitals.satiety}/{stats.vitals.satietyMax} · Load {stats.load.tier}
       </p>
+      <ul class="skills" aria-label="Skills">
+        {#each SKILL_IDS as skill (skill)}{@const progress = stats.skills[skill]}
+          <li data-testid={`skill-${skill}`}>
+            {SKILL_NAMES[skill]}
+            {progress.level}
+            <span class="skill-xp"
+              >{progress.nextLevelXp === null
+                ? 'max'
+                : `${progress.xp}/${progress.nextLevelXp} XP`}</span
+            >
+          </li>
+        {/each}
+      </ul>
     </section>
     {#if selected && stack()}{@const current = stack()!}
       <section class="item-details">

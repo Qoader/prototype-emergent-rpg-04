@@ -262,6 +262,33 @@ describe('controller battle coordination', () => {
     c.continueFromResult();
     expect(c.goblins.snapshots().some((g) => g.id === 'goblin-n-0')).toBe(false);
   });
+  it('teaches both combatants from each attack and announces the player’s level-up', () => {
+    const c = createGameController({ ...map, statVariation: false });
+    c.tick(1 / 60);
+    const battle = c.battle!;
+    battle.combatants.player.position = { col: 4, row: 3 };
+    battle.combatants['goblin-n-0']!.position = { col: 5, row: 3 };
+    c.stats.practice('player', 'melee', 16);
+    expect(c.dispatchBattle({ kind: 'attack', actorId: 'player', targetId: 'goblin-n-0' })).toBe(
+      true
+    );
+    // 3 for the hit, 1 more because the goblin is more agile than the player.
+    expect(c.stats.snapshot('player')!.skills.melee).toMatchObject({ level: 1, xp: 20 });
+    expect(c.stats.snapshot('goblin-n-0')!.skills).toMatchObject({
+      evasion: { xp: 1 },
+      toughness: { xp: 4 }
+    });
+    expect(c.getSnapshot().battleNotice?.message).toContain('Melee rose to 1.');
+  });
+  it('gains no XP on maps that turn skill progression off', () => {
+    const c = createGameController({ ...map, skillProgression: false });
+    c.tick(1 / 60);
+    const battle = c.battle!;
+    battle.combatants.player.position = { col: 4, row: 3 };
+    battle.combatants['goblin-n-0']!.position = { col: 5, row: 3 };
+    c.dispatchBattle({ kind: 'attack', actorId: 'player', targetId: 'goblin-n-0' });
+    expect(c.stats.snapshot('player')!.skills.melee.xp).toBe(0);
+  });
   it('freezes surviving NPCs through a player victory, result ticks, and Continue before exploration resumes', () => {
     const c = createGameController(reinforcementAndTargetMap);
     c.startBattleForTest('goblin-battle-0');

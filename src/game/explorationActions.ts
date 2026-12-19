@@ -13,6 +13,7 @@ import { advanceMovement, stopMovement, TILES_PER_SECOND, type Movement } from '
 import type { SearchKnowledge } from './searchKnowledge';
 import type { ActorStatsService } from './stats/actorStats';
 import { ITEM_EFFECTS } from './stats/itemEffects';
+import { searchPractice } from './stats/skills';
 import { SATIETY_MAX } from './stats/vitals';
 import type { Point, TileReader } from './types';
 import { samePoint } from './worldCoordinates';
@@ -41,6 +42,8 @@ export function createExplorationActions(options: ExplorationActionOptions) {
   /** The inventory dialog is open and the player must not start a new route. */
   let inventoryPause = false;
   let inventorySessionOpen = false;
+  /** Tiles that already gave Searching XP: repeating a search teaches nothing. */
+  const practisedTiles = new Set<string>();
 
   const closeInventory = () => {
     inventoryPause = false;
@@ -87,7 +90,13 @@ export function createExplorationActions(options: ExplorationActionOptions) {
       options.random,
       options.stats.findChance('player')
     );
-    if (interaction.kind === 'results') searchKnowledge.completeSearch(tile, interaction.foundAny);
+    if (interaction.kind !== 'results') return;
+    searchKnowledge.completeSearch(tile, interaction.foundAny);
+    const key = `${tile.col},${tile.row}`;
+    const xp = searchPractice(!practisedTiles.has(key), interaction.foundAny);
+    practisedTiles.add(key);
+    const levelUp = options.stats.practice('player', 'searching', xp);
+    if (levelUp) interaction = { ...interaction, searchingLevelUp: levelUp.level };
   };
 
   /** Inventory never strands the player between tiles: finish the current edge, then stop. */
