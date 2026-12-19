@@ -91,6 +91,8 @@ const TIMER_TOLERANCE_SECONDS = 1e-9;
 const WORLD_SECONDS_PER_PLAYER_TURN = 3;
 /** World seconds between vitals updates; finer steps would only cost time. */
 const VITALS_INTERVAL_SECONDS = 1;
+/** Extra tiles a hungry goblin will spot prey from. */
+const HUNGRY_HUNT_BONUS = 4;
 /** Goblins rest (heal) this close to their nest. */
 const NEST_REST_RADIUS = 3;
 /** Battle commands always defer turn and outcome to the controller's boundary. */
@@ -124,7 +126,8 @@ export function createGameController(
     tiles: reader,
     settlements: map.settlements,
     speedFactor,
-    detectionRadius: (id) => stats.noticeRadius(id)
+    // Hunger makes goblins range farther for prey.
+    detectionRadius: (id) => stats.noticeRadius(id) + (stats.isHungry(id) ? HUNGRY_HUNT_BONUS : 0)
   });
   let worldStep = 0;
   const registry = createWorldBattleRegistry();
@@ -174,7 +177,7 @@ export function createGameController(
     worldStep: () => worldStep,
     profileFor,
     battleRng,
-    canRespond: (id) => !stats.isWounded(id),
+    canRespond: (id) => !stats.isWounded(id) && !stats.isFatigued(id),
     noticeRadius: (id) => stats.noticeRadius(id)
   });
 

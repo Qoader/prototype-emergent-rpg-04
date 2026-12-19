@@ -210,7 +210,8 @@
       <p class="turn">{turnLabel(battle)}</p>
       <div class="stats">
         <span
-          >Player HP {player?.hp}/{player?.maxHp} · ATK {player?.attack} · AP {player?.ap} · MP {player?.mp}</span
+          >Player HP {player?.hp}/{player?.maxHp} · ATK {player?.attack} · AP {player?.ap} · MP {player?.mp}
+          · STA {Math.floor(player?.stamina ?? 0)}</span
         ><span
           >Goblin HP {goblin?.hp}/{goblin?.maxHp} · ATK {goblin?.attack} · AP {goblin?.ap} · MP {goblin?.mp}</span
         >

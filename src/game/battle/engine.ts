@@ -1,4 +1,4 @@
-import { BATTLE_GRID, createCombatant } from './rules';
+import { ATTACK_STAMINA, BATTLE_GRID, createCombatant } from './rules';
 import type { BattleCombatant } from './types';
 import { occupied, reachable } from './grid';
 import type { BattleCommand, BattleEvent, BattleState, BattleTransition } from './types';
@@ -67,7 +67,10 @@ export function advanceTurn(state: BattleState, events: BattleEvent[]): void {
     const next = state.combatants[state.turnOrder[index]!];
     if (!next || next.hp <= 0 || next.eligibleFromRound > state.turn) continue;
     state.activeId = next.id;
-    next.ap = next.maxAp;
+    // A winded actor spends its turn catching breath instead of attacking.
+    const winded = next.stamina < ATTACK_STAMINA;
+    next.ap = winded ? 0 : next.maxAp;
+    if (winded) next.stamina += ATTACK_STAMINA;
     next.mp = next.maxMp;
     state.phase = 'acting';
     events.push({ kind: 'turn-start', actorId: next.id, turn: state.turn });
@@ -118,6 +121,7 @@ export function applyBattleCommand(
     if (!canAttack(state, actor.id, command.targetId))
       return { state: input, error: 'Target is not attackable', events: [] };
     actor.ap -= 1;
+    actor.stamina = Math.max(0, actor.stamina - ATTACK_STAMINA);
     let hit = true;
     if (state.rng !== undefined) {
       const [next, roll] = stepRandom(state.rng);
