@@ -51,6 +51,8 @@ The project has been developed on a VM with about 1 GB of RAM.
 
 - The project pins Node 24 and pnpm 11. On the dev VM, Node comes from nvm and pnpm from
   `~/.local/share/pnpm`; neither is on `PATH` until you source `~/.nvm/nvm.sh`.
+- nvm's default may be a newer Node (26 was), and `pnpm test:unit` then fails at once in
+  `check:node`. Run `nvm install 24` once if needed, then `nvm use 24` in each shell.
 - Don't run `pnpm` in a git worktree whose `node_modules` is a symlink to the main
   checkout's. pnpm rewrote `node_modules/.modules.yaml` to point at the worktree and
   then refused to run anywhere. To build or test old commits in a worktree, call the
@@ -79,6 +81,16 @@ fixtures around them.
 - **Every settlement spawns one adventurer at its centre.** A fixture settlement centred
   on the spawn tile puts an adventurer in the player's first battle.
 - A goblin nest must have **exactly three** `spawnTiles` (the type is a 3-tuple).
+
+## Code layout
+
+- Goblins and adventurers share their battle API through `npcBattleCommitment.ts`. Change
+  how an NPC walks to, holds for, or leaves a battle there, not in each simulation.
+- Rules modules must not import Pixi at runtime, even indirectly: `moduleLayering.test.ts`
+  fails if `gameController.ts` or `battleScene.ts` reaches `pixi.js`. Put shared tile
+  facts in `tileAppearance.ts`, not `tileIllustration.ts`.
+- NPC battle routes always come from `battleRoutes.ts`. `respondToBattleFor` takes the
+  route as a required argument and does no path search of its own.
 
 ## E2E fixtures
 

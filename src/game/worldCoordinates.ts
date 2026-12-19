@@ -15,6 +15,8 @@ export const containsPoint = (
   point.col <= bounds.right &&
   point.row >= bounds.top &&
   point.row <= bounds.bottom;
+export const distanceSquared = (a: Readonly<Point>, b: Readonly<Point>) =>
+  (a.col - b.col) ** 2 + (a.row - b.row) ** 2;
 export const samePoint = (a: Readonly<Point>, b: Readonly<Point>) =>
   a.col === b.col && a.row === b.row;
 /** Numeric tile key for maps queried on every simulation step. */

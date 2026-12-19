@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { createExplorationActions } from './explorationActions';
+import { createInventoryService } from './inventory/store';
+import { SEARCH_DURATION_SECONDS } from './interactions';
+import { createMovement } from './movement';
+import { createSearchKnowledge } from './searchKnowledge';
+
+const setup = (exploring = true) => {
+  const movement = createMovement({ col: 1, row: 1 });
+  const inventories = createInventoryService();
+  inventories.register('player', 10_000, [{ id: 'ration', quantity: 2 }]);
+  const actions = createExplorationActions({
+    movement,
+    tiles: { width: 4, height: 4, getTile: (p) => ({ ...p, kind: 'grass', walkable: true }) },
+    inventories,
+    searchKnowledge: createSearchKnowledge(),
+    random: () => 0,
+    isExploring: () => exploring
+  });
+  return { movement, inventories, actions };
+};
+
+describe('exploration actions', () => {
+  it('opens the tile menu on the player tile and closes it on a tap elsewhere', () => {
+    const { actions } = setup();
+    expect(actions.tapTile({ col: 1, row: 1 })).toBe('menu');
+    expect(actions.state().kind).toBe('menu');
+    expect(actions.acceptsRoutes()).toBe(false);
+    expect(actions.tapTile({ col: 2, row: 1 })).toBe('route');
+    expect(actions.state().kind).toBe('none');
+    expect(actions.acceptsRoutes()).toBe(true);
+  });
+
+  it('blocks routes while the inventory is open and stops a walk on the next tile', () => {
+    const { actions, movement } = setup();
+    movement.route = [
+      { col: 2, row: 1 },
+      { col: 3, row: 1 }
+    ];
+    expect(actions.openInventory()).toBe(true);
+    expect(actions.acceptsRoutes()).toBe(false);
+    actions.settleInventoryPause();
+    expect(movement.tile).toEqual({ col: 2, row: 1 });
+    expect(movement.route).toEqual([]);
+    actions.closeInventory();
+    expect(actions.acceptsRoutes()).toBe(true);
+  });
+
+  it('searches the ground the player dropped items on and takes what was found', () => {
+    const { actions, inventories } = setup();
+    actions.openInventory();
+    expect(actions.dropItem('ration', 2)).toMatchObject({ ok: true });
+    actions.closeInventory();
+    actions.tapTile({ col: 1, row: 1 });
+    expect(actions.beginSearch()).toBe(true);
+    expect(actions.dismiss()).toBe(false);
+    actions.advanceSearchStep(SEARCH_DURATION_SECONDS);
+    expect(actions.state()).toMatchObject({
+      kind: 'results',
+      found: [{ id: 'ration', quantity: 2 }]
+    });
+    expect(actions.takeFoundItem('ration', 3)).toMatchObject({ ok: false, error: 'missing-item' });
+    expect(actions.takeFoundItem('ration', 2)).toMatchObject({ ok: true });
+    expect(inventories.groundAt({ col: 1, row: 1 })).toEqual([]);
+  });
+
+  it('refuses every action outside exploration', () => {
+    const { actions } = setup(false);
+    expect(actions.tapTile({ col: 1, row: 1 })).toBe('route');
+    expect(actions.openInventory()).toBe(false);
+    expect(actions.beginSearch()).toBe(false);
+    expect(actions.dropItem('ration', 1)).toMatchObject({ ok: false, error: 'unavailable' });
+  });
+});

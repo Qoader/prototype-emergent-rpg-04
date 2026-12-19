@@ -1,27 +1,18 @@
 import type { AuthoredTileEditor } from './authoredTiles';
 import { isRoadSurface } from './domainTiles';
 import type { GoblinNest, Point, Settlement, TileReader } from './types';
-import { tileKey } from './worldCoordinates';
+import { seededRandom } from './seededRandom';
+import { distanceSquared, tileKey } from './worldCoordinates';
 
 const NESTS_PER_SETTLEMENT = 3;
 const MAX_ATTEMPTS = 512;
 const directions = [-1, 0, 1]
   .flatMap((row) => [-1, 0, 1].map((col) => ({ col, row })))
   .filter((step) => step.col || step.row);
-const distanceSquared = (a: Point, b: Point) => (a.col - b.col) ** 2 + (a.row - b.row) ** 2;
 const distanceToBounds = (p: Point, b: Settlement['bounds']) => {
   const dx = p.col < b.left ? b.left - p.col : p.col > b.right ? p.col - b.right : 0;
   const dy = p.row < b.top ? b.top - p.row : p.row > b.bottom ? p.row - b.bottom : 0;
   return Math.hypot(dx, dy);
-};
-const randomFor = (seed: number, id: string) => {
-  let value = (seed ^ 2166136261) >>> 0;
-  for (const char of id) value = Math.imul(value ^ char.charCodeAt(0), 16777619) >>> 0;
-  return () => {
-    value = Math.imul(value ^ (value >>> 15), 2246822519) >>> 0;
-    value = Math.imul(value ^ (value >>> 13), 3266489917) >>> 0;
-    return ((value ^ (value >>> 16)) >>> 0) / 0x100000000;
-  };
 };
 
 export function placeGoblinNests(
@@ -102,7 +93,7 @@ export function placeGoblinNests(
   };
   const ordered = [...settlements].sort((a, b) => a.id.localeCompare(b.id));
   for (const settlement of ordered) {
-    const random = randomFor(seed, `goblin-nests:${settlement.id}`);
+    const random = seededRandom(seed, `goblin-nests:${settlement.id}`);
     let placed = 0;
     for (let attempt = 0; attempt < MAX_ATTEMPTS && placed < NESTS_PER_SETTLEMENT; attempt += 1) {
       const point = {

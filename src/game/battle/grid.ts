@@ -1,13 +1,10 @@
 import type { Point } from '../types';
+import {
+  cardinalNeighbors as neighbors,
+  samePoint as same,
+  tileKey as key
+} from '../worldCoordinates';
 import type { BattleState } from './types';
-const same = (a: Point, b: Point) => a.col === b.col && a.row === b.row;
-const key = (p: Point) => `${p.col},${p.row}`;
-const neighbors = (p: Point): Point[] => [
-  { col: p.col, row: p.row - 1 },
-  { col: p.col + 1, row: p.row },
-  { col: p.col, row: p.row + 1 },
-  { col: p.col - 1, row: p.row }
-];
 export const inBounds = (state: Pick<BattleState, 'width' | 'height'>, p: Point) =>
   p.col >= 0 && p.row >= 0 && p.col < state.width && p.row < state.height;
 export const occupied = (state: BattleState, p: Point, ignoreId?: string) =>

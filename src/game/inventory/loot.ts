@@ -1,3 +1,4 @@
+import { hashString } from '../seededRandom';
 import type { ItemStack } from './types';
 /** Stateless deterministic roll: never consumes world simulation randomness. */
 export function deterministicLoot(
@@ -6,9 +7,7 @@ export function deterministicLoot(
   actorId: string,
   stacks: readonly ItemStack[]
 ): ItemStack[] {
-  let h = (seed ^ 2166136261) >>> 0;
-  for (const char of `${battleId}:${actorId}`)
-    h = Math.imul(h ^ char.charCodeAt(0), 16777619) >>> 0;
+  let h = hashString(seed, `${battleId}:${actorId}`);
   const next = () => {
     h = Math.imul(h ^ (h >>> 16), 2246822519) >>> 0;
     return (h >>> 0) / 0x100000000;

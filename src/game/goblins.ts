@@ -1,7 +1,15 @@
 import { advanceMovement, createMovement, type Facing, type Movement } from './movement';
 import { findPath, type SearchBounds } from './pathfinding';
 import { isRoadSurface } from './domainTiles';
+import {
+  advanceTowardBattle,
+  createBattleCommitments,
+  type BattleCommitment
+} from './npcBattleCommitment';
+import { createNpcRoster } from './npcRoster';
+import { seededRandom } from './seededRandom';
 import type { GoblinNest, Point, Settlement, TileReader } from './types';
+import { containsPoint, distanceSquared, packedTileKey, tileKey as key } from './worldCoordinates';
 
 export type GoblinTarget = {
   id: string;
@@ -27,17 +35,8 @@ const ROAM_SPEED = 3;
 const PURSUIT_SPEED = 6;
 const MEMORY_SECONDS = 3;
 const DECISION_INTERVAL = 0.2;
-const key = (p: Point) => `${p.col},${p.row}`;
-const distanceSquared = (a: Point, b: Point) => (a.col - b.col) ** 2 + (a.row - b.row) ** 2;
-const randomFor = (seed: number, id: string) => {
-  let value = (seed ^ 2166136261) >>> 0;
-  for (const char of id) value = Math.imul(value ^ char.charCodeAt(0), 16777619) >>> 0;
-  return () => {
-    value = Math.imul(value ^ (value >>> 15), 2246822519) >>> 0;
-    value = Math.imul(value ^ (value >>> 13), 3266489917) >>> 0;
-    return ((value ^ (value >>> 16)) >>> 0) / 0x100000000;
-  };
-};
+const ROAD_CLEARANCE = 3;
+const STEP_SECONDS = 1 / 60;
 
 export function createGoblinSimulation(options: {
   seed?: number;
@@ -61,13 +60,7 @@ export function createGoblinSimulation(options: {
     trail: Point[];
     trailIndex: Map<string, number>;
     destination: Point | null;
-    battle: {
-      battleId?: string;
-      destination: Point;
-      arrived: boolean;
-      approachEdge: 'north' | 'east' | 'south' | 'west';
-    } | null;
-    battleRetry: number;
+    battle: BattleCommitment | null;
   };
   const states: State[] = [];
   const roamingTiles = new Map<string, Point[]>();
@@ -78,16 +71,7 @@ export function createGoblinSimulation(options: {
     string,
     Map<number, Readonly<ReturnType<TileReader['getTile']>>>
   >();
-  const cellKey = (p: Point) => p.row * 65536 + p.col;
-  const isInSettlement = (p: Point) =>
-    settlements.some(
-      (s) =>
-        p.col >= s.bounds.left &&
-        p.col <= s.bounds.right &&
-        p.row >= s.bounds.top &&
-        p.row <= s.bounds.bottom
-    );
-  const ROAD_CLEARANCE = 3;
+  const isInSettlement = (p: Point) => settlements.some((s) => containsPoint(s.bounds, p));
   const getRoamingTiles = (nest: GoblinNest) => {
     const existing = roamingTiles.get(nest.id);
     if (existing) return existing;
@@ -135,7 +119,7 @@ export function createGoblinSimulation(options: {
           awayFromRoad(col, row)
         ) {
           result.push(point);
-          data.set(cellKey(point), tile);
+          data.set(packedTileKey(point), tile);
         }
       }
     roamingTiles.set(nest.id, result);
@@ -146,13 +130,13 @@ export function createGoblinSimulation(options: {
     for (let index = 0; index < nest.spawnTiles.length; index += 1) {
       const id = `goblin-${nest.id}-${index}`;
       const spawn = nest.spawnTiles[index]!;
-      const phaseRandom = randomFor(options.seed ?? 0, `decision:${id}`);
+      const phaseRandom = seededRandom(options.seed ?? 0, `decision:${id}`);
       states.push({
         id,
         nest,
         home: { ...spawn },
         movement: createMovement(spawn),
-        random: randomFor(options.seed ?? 0, id),
+        random: seededRandom(options.seed ?? 0, id),
         phase: 'roaming',
         targetId: null,
         lastSeen: null,
@@ -162,8 +146,7 @@ export function createGoblinSimulation(options: {
         trail: [spawn],
         trailIndex: new Map([[key(spawn), 0]]),
         destination: null,
-        battle: null,
-        battleRetry: 0
+        battle: null
       });
     }
   const chooseTarget = (state: State, targets: readonly GoblinTarget[]) =>
@@ -201,7 +184,7 @@ export function createGoblinSimulation(options: {
         ? {
             width: tiles.width,
             height: tiles.height,
-            getTile: (point) => (point.col < 0 ? undefined : roamingData.get(cellKey(point)))
+            getTile: (point) => (point.col < 0 ? undefined : roamingData.get(packedTileKey(point)))
           }
         : tiles,
       state.movement.tile,
@@ -308,25 +291,8 @@ export function createGoblinSimulation(options: {
     else state.pause = 1;
   };
   const stepState = (state: State, dt: number, targets: readonly GoblinTarget[]) => {
-    state.battleRetry = Math.max(0, state.battleRetry - dt);
     if (state.battle) {
-      if (!state.battle.arrived) {
-        const before = { ...state.movement.tile };
-        advanceMovement(state.movement, dt, 5);
-        if (!state.movement.route.length) {
-          state.battle.arrived = true;
-          const dx = state.movement.tile.col - before.col,
-            dy = state.movement.tile.row - before.row;
-          state.battle.approachEdge =
-            Math.abs(dx) >= Math.abs(dy)
-              ? dx >= 0
-                ? 'west'
-                : 'east'
-              : dy >= 0
-                ? 'north'
-                : 'south';
-        }
-      }
+      advanceTowardBattle(state, dt);
       return;
     }
     const before = state.movement.tile;
@@ -353,12 +319,16 @@ export function createGoblinSimulation(options: {
     }
   };
   let accumulator = 0;
+  /** Fixed-step driver for callers without their own clock; frames are capped at 0.1 s. */
   const tick = (deltaSeconds: number, targets: readonly GoblinTarget[] = []) => {
     accumulator += Math.min(Math.max(0, deltaSeconds), 0.1);
-    while (accumulator >= 1 / 60) {
-      for (const state of states) stepState(state, 1 / 60, targets);
-      accumulator -= 1 / 60;
+    while (accumulator >= STEP_SECONDS) {
+      for (const state of states) stepState(state, STEP_SECONDS, targets);
+      accumulator -= STEP_SECONDS;
     }
+  };
+  const step = (delta: number, targets: readonly GoblinTarget[] = []) => {
+    for (const state of states) stepState(state, delta, targets);
   };
   const snapshots = () =>
     states.map((state): GoblinSnapshot => ({
@@ -371,129 +341,15 @@ export function createGoblinSimulation(options: {
       phase: state.phase,
       targetId: state.targetId
     }));
-  const remove = (id: string) => {
-    const index = states.findIndex((state) => state.id === id);
-    if (index < 0) return false;
-    states.splice(index, 1);
-    return true;
-  };
-  const removeAll = () => {
-    states.splice(0, states.length);
-  };
-  const step = (delta: number, targets: readonly GoblinTarget[] = []) => {
-    for (const state of states) stepState(state, delta, targets);
-  };
-  /** Allocation-free read of live actor state; callers must not retain or mutate the values. */
-  const forEachActor = (
-    visit: (
-      id: string,
-      tile: Readonly<Point>,
-      position: Readonly<{ x: number; y: number }>,
-      facing: Facing,
-      walking: boolean
-    ) => void
-  ) => {
-    for (const state of states)
-      visit(
-        state.id,
-        state.movement.tile,
-        state.movement.position,
-        state.movement.facing,
-        state.movement.route.length > 0
-      );
-  };
-  const respondToBattle = (destination: Point, detect: Point) => {
-    for (const state of states) {
-      if (
-        state.battle ||
-        state.battleRetry > 0 ||
-        distanceSquared(state.movement.tile, detect) > DETECTION_RADIUS ** 2
-      )
-        continue;
-      const route = findPath(tiles, state.movement.tile, destination, undefined, {
-        cardinalOnly: true
-      });
-      state.battleRetry = DECISION_INTERVAL;
-      if (route) {
-        setRoute(state, route, destination);
-        state.battle = {
-          destination: { ...destination },
-          arrived: route.length === 0,
-          approachEdge: 'east'
-        };
-      }
-    }
-  };
-  const battleResponses = () =>
-    states
-      .filter((s) => s.battle)
-      .map((s) => ({
-        id: s.id,
-        battleId: s.battle!.battleId,
-        arrived: s.battle!.arrived,
-        approachEdge: s.battle!.approachEdge
-      }));
-  const respondToBattleFor = (
-    id: string,
-    battleId: string,
-    destination: Point,
-    suppliedRoute?: Point[]
-  ) => {
-    const state = states.find((value) => value.id === id);
-    if (!state || state.battle) return false;
-    const route =
-      suppliedRoute ??
-      findPath(tiles, state.movement.tile, destination, undefined, { cardinalOnly: true });
-    if (!route || route.length > 64) return false;
-    setRoute(state, route, destination);
-    state.battle = {
-      battleId,
-      destination: { ...destination },
-      arrived: route.length === 0,
-      approachEdge: 'east'
-    };
-    return true;
-  };
-  const setParticipant = (id: string, value: boolean) => {
-    const state = states.find((s) => s.id === id);
-    if (!state?.battle) return;
-    if (!value) state.battle = null;
-    else state.battle.arrived = true;
-  };
-  /** Freeze one registry participant without committing unrelated goblins. */
-  const holdForBattle = (id: string) => {
-    const state = states.find((s) => s.id === id);
-    if (!state) return false;
-    setRoute(state, [], null);
-    state.battle = { destination: { ...state.movement.tile }, arrived: true, approachEdge: 'east' };
-    return true;
-  };
-  const releaseBattle = (id: string) => {
-    const state = states.find((s) => s.id === id);
-    if (!state?.battle) return false;
-    state.battle = null;
-    return true;
-  };
-  const clearBattleResponses = () => {
-    for (const state of states)
-      if (state.battle) {
-        if (state.battle.arrived) startReturn(state);
-        state.battle = null;
-      }
-  };
   return {
     tick,
     step,
     snapshots,
-    forEachActor,
-    remove,
-    removeAll,
-    respondToBattle,
-    respondToBattleFor,
-    battleResponses,
-    setParticipant,
-    holdForBattle,
-    releaseBattle,
-    clearBattleResponses
+    ...createNpcRoster(states),
+    ...createBattleCommitments(states, {
+      defaultEdge: 'east',
+      setRoute,
+      returnHome: startReturn
+    })
   };
 }

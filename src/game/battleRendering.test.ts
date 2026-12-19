@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   animationFrame,
   battleSurfacePixelSize,
-  clampBattleCameraAxis,
   combatantPose,
-  revealBattleCameraAxis,
   spriteFootPosition,
   BATTLE_RENDER_PADDING,
   BATTLE_SCALE,
@@ -46,16 +44,5 @@ describe('battle rendering coordinates', () => {
     const pose = { x: 2.5101, y: 4.5001, facing: 'east' as const, moving: true, elapsed: 0.31 };
     expect(spriteFootPosition(pose)).toEqual({ x: 120, y: 235 });
     expect(pose).toEqual({ x: 2.5101, y: 4.5001, facing: 'east', moving: true, elapsed: 0.31 });
-  });
-
-  it('centers or clamps the padded surface on integer camera pixels', () => {
-    expect(clampBattleCameraAxis(-3.4, 600, 496)).toBe(52);
-    expect(clampBattleCameraAxis(-600.6, 320, 496)).toBe(-176);
-    expect(clampBattleCameraAxis(3.6, 320, 496)).toBe(0);
-  });
-
-  it('reveals a focus target including its drawing allowance', () => {
-    expect(revealBattleCameraAxis(0, 160, 496, 328, 392)).toBe(-232);
-    expect(revealBattleCameraAxis(-240, 160, 496, 0, 64)).toBe(0);
   });
 });

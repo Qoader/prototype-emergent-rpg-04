@@ -6,12 +6,10 @@ import { createChunkResourceRegistry } from './chunkResources';
 import {
   drawTileGround,
   drawTileOverhang,
-  fortificationOrientation,
   fortificationSectionZIndex,
   overhangZIndex
 } from './tileIllustration';
-
-const OVERHANG_KINDS = new Set(['forest', 'rock', 'hill', 'wall', 'gate', 'tower']);
+import { fortificationOrientation, isOverhangingTerrain } from './tileAppearance';
 /** Chunks in the guard ring are off-screen prefetch: build them a few per
  * frame so crossing a chunk boundary does not build a whole row at once. */
 const PREFETCH_CHUNKS_PER_FRAME = 1;
@@ -95,7 +93,7 @@ export function createWorldChunkStreamer({
         const tile = tileAt(map, { col, row });
         if (!tile) continue;
         drawTileGround(ground, tile, map);
-        if (!OVERHANG_KINDS.has(tile.kind)) continue;
+        if (!isOverhangingTerrain(tile.kind)) continue;
         if (tile.kind === 'gate' && fortificationOrientation(tile, map) === 'vertical') {
           // A vertical gate has a passable opening between its two
           // sections, so each section needs its own depth position.

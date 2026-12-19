@@ -1,9 +1,11 @@
 import type { Point, TileReader, WorldMap } from './types';
 import type { BattleScene } from './battle/types';
-import { fortificationOrientation, fortificationPalette } from './tileIllustration';
-import { cardinalNeighbors } from './worldCoordinates';
-
-const ROUTE_KINDS = new Set(['road', 'bridge', 'gate']);
+import {
+  fortificationOrientation,
+  fortificationPalette,
+  routeConnectionsFrom,
+  tileArtSeed
+} from './tileAppearance';
 
 /** Freezes the world tile at a contact point as the backdrop of a battle. */
 export function captureBattleScene(
@@ -13,14 +15,11 @@ export function captureBattleScene(
 ): BattleScene | undefined {
   const source = tiles.getTile(contact);
   if (!source) return undefined;
-  const [north, east, south, west] = cardinalNeighbors(contact).map((point) =>
-    ROUTE_KINDS.has(tiles.getTile(point)?.kind ?? '')
-  );
   return {
     appearance: {
       tile: structuredClone(source),
-      seed: Math.abs((contact.col * 13 + contact.row * 7) % 11),
-      connections: { north: north!, east: east!, south: south!, west: west! },
+      seed: tileArtSeed(contact),
+      connections: routeConnectionsFrom((point) => tiles.getTile(point), contact),
       fortificationOrientation: fortificationOrientation(source, map),
       palette: fortificationPalette(source, map)
     }

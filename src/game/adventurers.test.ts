@@ -25,8 +25,23 @@ function world(roads: WorldMap['roads'] = [{ id: 'a-b', settlementIds: ['a', 'b'
     kind: index % 7 === 3 ? 'road' : 'grass',
     walkable: true
   }));
-  const map: WorldMap = { width: 7, height: 3, seed: 7331, spawn: { col: 1, row: 1 }, tiles, settlements, roads };
-  return { map, reader: { width: map.width, height: map.height, getTile: (point) => tiles.find((tile) => tile.col === point.col && tile.row === point.row) } };
+  const map: WorldMap = {
+    width: 7,
+    height: 3,
+    seed: 7331,
+    spawn: { col: 1, row: 1 },
+    tiles,
+    settlements,
+    roads
+  };
+  return {
+    map,
+    reader: {
+      width: map.width,
+      height: map.height,
+      getTile: (point) => tiles.find((tile) => tile.col === point.col && tile.row === point.row)
+    }
+  };
 }
 
 describe('adventurer simulation', () => {
@@ -55,25 +70,34 @@ describe('adventurer simulation', () => {
     const { map, reader } = world([]);
     const simulation = createAdventurerSimulation(map, reader);
     for (let step = 0; step < 1000; step += 1) simulation.tick(0.1);
-    expect(simulation.snapshots().every((npc) => npc.phase !== 'traveling' && npc.currentSettlementId !== null)).toBe(true);
+    expect(
+      simulation
+        .snapshots()
+        .every((npc) => npc.phase !== 'traveling' && npc.currentSettlementId !== null)
+    ).toBe(true);
   });
   it('uses west for an adventurer on the encounter and returns arrived allies to their settlement', () => {
     const { map, reader } = world();
     const simulation = createAdventurerSimulation(map, reader);
-    simulation.respondToBattle({ col: 1, row: 1 }, { col: 1, row: 1 });
-    expect(simulation.battleResponses().find((item) => item.id === 'adventurer-a')).toMatchObject({ arrived: true, approachEdge: 'west' });
+    simulation.respondToBattleFor('adventurer-a', 'battle-1', { col: 1, row: 1 }, []);
+    expect(simulation.battleResponses().find((item) => item.id === 'adventurer-a')).toMatchObject({
+      arrived: true,
+      approachEdge: 'west'
+    });
     simulation.clearBattleResponses();
-    expect(simulation.snapshots().find((npc) => npc.id === 'adventurer-a')!.phase).toBe('returning');
+    expect(simulation.snapshots().find((npc) => npc.id === 'adventurer-a')!.phase).toBe(
+      'returning'
+    );
   });
 
-  it('throttles failed adventurer response route searches to the decision cadence', () => {
+  it('walks a responder along its route and records the edge it entered from', () => {
     const { map, reader } = world();
-    let reads = 0;
-    const counted = { ...reader, getTile: (point: { col: number; row: number }) => { reads += 1; const tile = reader.getTile(point); return point.col === 3 && point.row === 1 ? { ...tile!, walkable: false } : tile; } };
-    const simulation = createAdventurerSimulation(map, counted);
-    simulation.respondToBattle({ col: 3, row: 1 }, { col: 1, row: 1 });
-    const first = reads;
-    for (let i = 0; i < 10; i += 1) simulation.respondToBattle({ col: 3, row: 1 }, { col: 1, row: 1 });
-    expect(reads - first).toBeLessThan(10);
+    const simulation = createAdventurerSimulation(map, reader);
+    simulation.respondToBattleFor('adventurer-b', 'battle-1', { col: 4, row: 1 }, [
+      { col: 4, row: 1 }
+    ]);
+    expect(simulation.battleResponses()[0]).toMatchObject({ arrived: false });
+    simulation.step(1);
+    expect(simulation.battleResponses()[0]).toMatchObject({ arrived: true, approachEdge: 'east' });
   });
 });

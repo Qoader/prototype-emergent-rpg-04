@@ -3,16 +3,11 @@
   import type { GameSnapshot, GameController } from '../game/gameController';
   import { onMount, tick } from 'svelte';
   import { createBattleRuntime } from '../game/battleRuntime';
-  import { combatantAt, reachable } from '../game/battle/grid';
-  import {
-    BATTLE_RENDER_PADDING,
-    BATTLE_TILE_SIZE,
-    battleCameraCenteredOnCombatants,
-    battleCellRevealInterval,
-    battleSurfacePixelSize,
-    clampBattleCameraAxis,
-    revealBattleCameraAxis
-  } from '../game/battleRendering';
+  import { combatantAt } from '../game/battle/grid';
+  import { battlePlayerOptions, leadEnemy } from '../game/battlePlayerOptions';
+  import { battleTitle, combatantName, turnLabel } from '../game/battleScreenText';
+  import { BATTLE_TILE_SIZE, battleSurfacePixelSize } from '../game/battleRendering';
+  import { createBattleBoardCamera, type PixelSize } from '../game/battleBoardCamera';
   import type { Point } from '../game/types';
   import { canAttack } from '../game/battle/legality';
   import { createBoardDrag, gridNavigationTarget } from '../game/battleBoardInput';
@@ -26,45 +21,41 @@
   let lastOutcome: string | null = null;
   let battleRuntime: ReturnType<typeof createBattleRuntime> | undefined;
   let battleArtState: 'loading' | 'ready' | 'failed' = 'loading';
-  let cameraX = 0;
-  let cameraY = 0;
   let boardViewport: HTMLElement;
   const drag = createBoardDrag();
   let hoveredCost: number | undefined;
   let keyboardFocus: Point | null = null;
-  $: boardWidth = battle ? battle.width * BATTLE_TILE_SIZE : BATTLE_TILE_SIZE * 10;
-  $: boardHeight = battle ? battle.height * BATTLE_TILE_SIZE : BATTLE_TILE_SIZE * 10;
-  $: surface = battle
-    ? battleSurfacePixelSize(battle)
-    : {
-        width: boardWidth + BATTLE_RENDER_PADDING * 2,
-        height: boardHeight + BATTLE_RENDER_PADDING * 2
-      };
-  $: surfaceWidth = surface.width;
-  $: surfaceHeight = surface.height;
-  const clampCamera = () => {
+  /** Board used for sizing before the first snapshot arrives. */
+  const PLACEHOLDER_BOARD = { width: 10, height: 10 };
+  $: board = battle ?? PLACEHOLDER_BOARD;
+  $: boardWidth = board.width * BATTLE_TILE_SIZE;
+  $: boardHeight = board.height * BATTLE_TILE_SIZE;
+  $: surface = battleSurfacePixelSize(board);
+  const camera = createBattleBoardCamera();
+  let cameraOffset = camera.position();
+  $: camera.setSurface(surface);
+  const viewportSize = (): PixelSize => ({
+    width: boardViewport.clientWidth,
+    height: boardViewport.clientHeight
+  });
+  /** Applies a camera change once the board is mounted, then re-renders the offset. */
+  const moveCamera = (change: (viewport: PixelSize) => void) => {
     if (!boardViewport) return;
-    const w = boardViewport.clientWidth;
-    const h = boardViewport.clientHeight;
-    cameraX = clampBattleCameraAxis(cameraX, w, surfaceWidth);
-    cameraY = clampBattleCameraAxis(cameraY, h, surfaceHeight);
+    change(viewportSize());
+    cameraOffset = camera.position();
   };
   const centerCombatants = () => {
-    if (!battle || !boardViewport) return;
-    const centered = battleCameraCenteredOnCombatants(battle, {
-      width: boardViewport.clientWidth,
-      height: boardViewport.clientHeight
-    });
-    if (centered) ({ x: cameraX, y: cameraY } = centered);
-    clampCamera();
+    if (battle) moveCamera((viewport) => camera.center(battle!, viewport));
   };
-  const pointerStart = (event: PointerEvent) => drag.press(event, { x: cameraX, y: cameraY });
+  const revealFocus = (index: number) => {
+    if (battle) moveCamera((viewport) => camera.revealCell(index, battle!.width, viewport));
+  };
+  const pointerStart = (event: PointerEvent) => drag.press(event, cameraOffset);
   const pointerMove = (event: PointerEvent) => {
     const step = drag.move(event);
     if (!step) return;
     if (step.startedDragging) boardViewport.setPointerCapture(event.pointerId);
-    ({ x: cameraX, y: cameraY } = step.camera);
-    clampCamera();
+    moveCamera((viewport) => camera.moveTo(step.camera, viewport));
   };
   const pointerEnd = (event: PointerEvent) => {
     const released = drag.release(event.pointerId);
@@ -77,17 +68,6 @@
     // transition must not end the active gesture.
     if (event.target !== boardViewport) return;
     pointerEnd(event);
-  };
-  const revealFocus = (index: number) => {
-    if (!battle || !boardViewport) return;
-    const col = index % battle.width;
-    const row = Math.floor(index / battle.width);
-    const w = boardViewport.clientWidth;
-    const h = boardViewport.clientHeight;
-    const x = battleCellRevealInterval(col, surfaceWidth);
-    const y = battleCellRevealInterval(row, surfaceHeight);
-    cameraX = revealBattleCameraAxis(cameraX, w, surfaceWidth, x.start, x.end);
-    cameraY = revealBattleCameraAxis(cameraY, h, surfaceHeight, y.start, y.end);
   };
   let focusIndex = 0;
   let lastActiveId: string | undefined;
@@ -117,23 +97,15 @@
     if (active) revealFocus(active.position.row * battle.width + active.position.col);
   }
   onMount(() => {
-    let previousWidth = 0;
-    let previousHeight = 0;
-    const observer = new ResizeObserver(() => {
-      if (!boardViewport) return;
-      const w = boardViewport.clientWidth;
-      const h = boardViewport.clientHeight;
-      const centerX = previousWidth / 2 - cameraX;
-      const centerY = previousHeight / 2 - cameraY;
-      cameraX = w / 2 - centerX;
-      cameraY = h / 2 - centerY;
-      clampCamera();
-      previousWidth = w;
-      previousHeight = h;
-    });
+    let previous: PixelSize = { width: 0, height: 0 };
+    const observer = new ResizeObserver(() =>
+      moveCamera((viewport) => {
+        camera.resize(previous, viewport);
+        previous = viewport;
+      })
+    );
     if (boardViewport) {
-      previousWidth = boardViewport.clientWidth;
-      previousHeight = boardViewport.clientHeight;
+      previous = viewportSize();
       observer.observe(boardViewport);
     }
     return () => observer.disconnect();
@@ -180,9 +152,10 @@
     };
   });
   $: player = battle?.combatants.player;
-  $: goblin =
-    battle && Object.values(battle.combatants).find((c) => c.side === 'goblin' && c.hp > 0);
-  $: cells = battle && player ? reachable(battle, 'player') : new Map();
+  $: goblin = leadEnemy(battle);
+  $: options = battlePlayerOptions(battle, battleBusy);
+  $: ({ canAct, movementTargets, attackTargets, movementTargetKeys, attackTargetKeys } = options);
+  $: cells = options.reachableCells;
   const move = (col: number, row: number) =>
     dispatch({ kind: 'move', actorId: 'player', destination: { col, row } });
   let selectedEnemyId: string | undefined;
@@ -196,30 +169,9 @@
     if (selectedEnemyId && battle && canAttack(battle, 'player', selectedEnemyId))
       dispatch({ kind: 'attack', actorId: 'player', targetId: selectedEnemyId });
   };
-  $: canAct = Boolean(
-    battle &&
-    battle.combatants.player?.hp > 0 &&
-    !battle.outcome &&
-    battle.activeId === 'player' &&
-    !battleBusy &&
-    !battle.visual?.[battle.activeId]?.moving
-  );
   $: attackReady = Boolean(
     battle && selectedEnemyId && canAct && canAttack(battle, 'player', selectedEnemyId)
   );
-  $: movementTargets = canAct
-    ? [...cells.values()].filter((cell) => cell.distance > 0).map((cell) => cell.point)
-    : [];
-  $: attackTargets =
-    canAct && battle
-      ? Object.values(battle.combatants)
-          .filter(
-            (combatant) => combatant.side === 'goblin' && canAttack(battle, 'player', combatant.id)
-          )
-          .map((combatant) => combatant.position)
-      : [];
-  $: movementTargetKeys = new Set(movementTargets.map((point) => `${point.col},${point.row}`));
-  $: attackTargetKeys = new Set(attackTargets.map((point) => `${point.col},${point.row}`));
   $: if (battle && battleRuntime)
     battleRuntime.update(battle, { movementTargets, attackTargets, keyboardFocus });
   $: if (battle?.outcome && battle.outcome !== lastOutcome) {
@@ -253,23 +205,9 @@
     <header class="battle-header">
       <div>
         <p class="eyebrow">TACTICAL ENCOUNTER</p>
-        <h1>
-          {battle.outcome === 'victory'
-            ? 'Victory'
-            : battle.outcome === 'defeat'
-              ? 'Defeat'
-              : 'Battle'}
-        </h1>
+        <h1>{battleTitle(battle.outcome)}</h1>
       </div>
-      <p class="turn">
-        {battle.outcome
-          ? `You ${battle.outcome}.`
-          : battle.activeId === 'player'
-            ? 'Your turn'
-            : battle.combatants[battle.activeId]?.kind === 'adventurer'
-              ? 'Adventurer turn'
-              : 'Goblin turn'}
-      </p>
+      <p class="turn">{turnLabel(battle)}</p>
       <div class="stats">
         <span
           >Player HP {player?.hp}/{player?.maxHp} · ATK {player?.attack} · AP {player?.ap} · MP {player?.mp}</span
@@ -282,11 +220,7 @@
           {@const combatant = battle.combatants[id]}
           {#if combatant}
             <li class:active={id === battle.activeId} class:dead={combatant.hp <= 0}>
-              {combatant.kind === 'player'
-                ? 'You'
-                : combatant.kind === 'adventurer'
-                  ? 'Adventurer'
-                  : 'Goblin'}
+              {combatantName(combatant.kind)}
               · HP {combatant.hp}/{combatant.maxHp} · AP/MP {combatant.ap}/{combatant.mp}
               {#if combatant.eligibleFromRound > battle.turn}
                 (joins round {combatant.eligibleFromRound}){/if}
@@ -310,7 +244,7 @@
       >
         <div
           class="board-content"
-          style={`width:${surfaceWidth}px;height:${surfaceHeight}px;transform:translate(${cameraX}px,${cameraY}px)`}
+          style={`width:${surface.width}px;height:${surface.height}px;transform:translate(${cameraOffset.x}px,${cameraOffset.y}px)`}
         >
           <div class="battle-art" bind:this={battleHost} aria-hidden="true"></div>
           <div

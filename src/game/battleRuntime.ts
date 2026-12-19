@@ -1,8 +1,7 @@
-import { Application, Container, Graphics } from 'pixi.js';
+import { Application, Container } from 'pixi.js';
 import { createGoblinSprite, createPlayerSprite } from './playerSprite';
 import type { PlayerSprite } from './playerSprite';
-import { drawCapturedTileAppearance } from './tileIllustration';
-import type { Tile } from './types';
+import { drawBattleBoard } from './battleBoardLayers';
 import type { BattleState } from './battle/types';
 import type { Facing } from './movement';
 import {
@@ -10,7 +9,6 @@ import {
   combatantPose,
   spriteFootPosition,
   BATTLE_SCALE,
-  BATTLE_TILE_SIZE,
   BATTLE_RENDER_PADDING,
   battleSurfacePixelSize,
   EMPTY_BATTLE_OVERLAY,
@@ -195,113 +193,11 @@ export function createBattleRuntime(
   const draw = (state: BattleState, overlay: BattleOverlayState = EMPTY_BATTLE_OVERLAY) => {
     if (phase !== 'ready') return;
     try {
-      const cell = BATTLE_TILE_SIZE;
       // Board-local drawing stays independent of its protective surface margin.
       stage.position.set(BATTLE_RENDER_PADDING, BATTLE_RENDER_PADDING);
       const surface = battleSurfacePixelSize(state);
       app.renderer.resize(surface.width, surface.height);
-      const drawGrid = (graphics: Graphics) => {
-        graphics
-          .clear()
-          .rect(0, 0, cell * state.width, cell * state.height)
-          .fill({ color: '#000000', alpha: 0 });
-        const captured = state.scene?.appearance.tile as Tile | undefined;
-        if (!captured) {
-          graphics.rect(0, 0, cell * state.width, cell * state.height).fill({ color: '#263b45' });
-          return;
-        }
-        const appearance = state.scene!.appearance;
-        for (let row = 0; row < state.height; row++)
-          for (let col = 0; col < state.width; col++)
-            drawCapturedTileAppearance(graphics, appearance, { col, row });
-      };
-      const background = stage.children.find((child) => child.label === 'battle-grid') as
-        Graphics | undefined;
-      if (!background) {
-        const grid = new Graphics();
-        grid.label = 'battle-grid';
-        drawGrid(grid);
-        stage.addChildAt(grid, 0);
-      } else drawGrid(background);
-      const gridLines = stage.children.find((child) => child.label === 'battle-grid-lines') as
-        Graphics | undefined;
-      const drawGridLines = (graphics: Graphics) => {
-        graphics.clear();
-        const width = cell * state.width;
-        const height = cell * state.height;
-        for (let col = 1; col < state.width; col++) graphics.rect(col * cell, 0, 1, height);
-        for (let row = 1; row < state.height; row++) graphics.rect(0, row * cell, width, 1);
-        graphics.fill({ color: '#536b58', alpha: 1 });
-      };
-      if (!gridLines) {
-        const lines = new Graphics();
-        lines.label = 'battle-grid-lines';
-        drawGridLines(lines);
-        stage.addChildAt(lines, 1);
-      } else drawGridLines(gridLines);
-      const targets = stage.children.find((child) => child.label === 'battle-targets') as
-        Graphics | undefined;
-      const drawCellBorder = (
-        graphics: Graphics,
-        point: { col: number; row: number },
-        color: string,
-        inset = 0
-      ) => {
-        const x = point.col * cell + inset;
-        const y = point.row * cell + inset;
-        const size = cell - inset * 2;
-        const thickness = 2;
-        graphics
-          .rect(x, y, size, thickness)
-          .rect(x, y + size - thickness, size, thickness)
-          .rect(x, y + thickness, thickness, size - thickness * 2)
-          .rect(x + size - thickness, y + thickness, thickness, size - thickness * 2)
-          .fill({ color, alpha: 1 });
-      };
-      const drawTargets = (graphics: Graphics) => {
-        graphics.clear();
-        for (const point of overlay.movementTargets) drawCellBorder(graphics, point, '#57b86b');
-        // Red is last so it remains meaningful if a future ruleset permits overlap.
-        for (const point of overlay.attackTargets) drawCellBorder(graphics, point, '#e36559');
-      };
-      if (!targets) {
-        const targetLayer = new Graphics();
-        targetLayer.label = 'battle-targets';
-        drawTargets(targetLayer);
-        stage.addChildAt(targetLayer, 2);
-      } else drawTargets(targets);
-      const focus = stage.children.find((child) => child.label === 'battle-focus') as
-        Graphics | undefined;
-      const drawFocus = (graphics: Graphics) => {
-        graphics.clear();
-        if (overlay.keyboardFocus) drawCellBorder(graphics, overlay.keyboardFocus, '#ffffff', 4);
-      };
-      if (!focus) {
-        const focusLayer = new Graphics();
-        focusLayer.label = 'battle-focus';
-        drawFocus(focusLayer);
-        stage.addChildAt(focusLayer, 3);
-      } else drawFocus(focus);
-      const border = stage.children.find((child) => child.label === 'battle-border') as
-        Graphics | undefined;
-      const drawBorder = (graphics: Graphics) => {
-        const width = cell * state.width;
-        const height = cell * state.height;
-        graphics
-          .clear()
-          .rect(0, 0, width, 2)
-          .rect(0, height - 2, width, 2)
-          .rect(0, 0, 2, height)
-          .rect(width - 2, 0, 2, height)
-          .fill({ color: '#d4b56a' });
-      };
-      if (!border) {
-        const outline = new Graphics();
-        outline.label = 'battle-border';
-        drawBorder(outline);
-        // Characters already exist in the stage; keep the border below them.
-        stage.addChildAt(outline, 4);
-      } else drawBorder(border);
+      drawBattleBoard(stage, state, overlay);
       const nowMs = animationScheduler?.now() ?? 0;
       for (const [id, combatant] of Object.entries(state.combatants)) {
         let sprite = characters.get(id);
@@ -310,8 +206,15 @@ export function createBattleRuntime(
           characters.set(id, sprite);
           stage.addChild(sprite.view);
         }
-        const resource = synchronizeCharacter(sprite, combatant, combatantPose(state, combatant), animations.get(id), nowMs);
-        if (resource) animations.set(id, resource); else animations.delete(id);
+        const resource = synchronizeCharacter(
+          sprite,
+          combatant,
+          combatantPose(state, combatant),
+          animations.get(id),
+          nowMs
+        );
+        if (resource) animations.set(id, resource);
+        else animations.delete(id);
       }
       for (const [id, sprite] of characters) if (!state.combatants[id]) sprite.view.visible = false;
       app.render();

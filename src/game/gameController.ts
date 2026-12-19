@@ -1,11 +1,5 @@
 import { planNavigation } from './pathfinding';
-import {
-  advanceMovement,
-  createMovement,
-  placeMovement,
-  stopMovement,
-  TILES_PER_SECOND
-} from './movement';
+import { advanceMovement, createMovement, placeMovement, stopMovement } from './movement';
 import type { Point, TileReader, WorldMap } from './types';
 import { acceptsPointer, tilePointFromPointer } from './input';
 import { createAdventurerSimulation } from './adventurers';
@@ -19,7 +13,6 @@ import {
 } from './battle/engine';
 import { chooseGoblinCommand } from './battle/ai';
 import { admitReinforcements, type BattleArrival } from './battle/reinforcements';
-import { createCombatant } from './battle/rules';
 import type {
   BattleCommand,
   BattleState,
@@ -32,7 +25,6 @@ import { createCheckpointTracker } from './checkpoints';
 import {
   createWorldBattleRegistry,
   type BattleId,
-  type BattleMemberStage,
   type BattleSummary,
   type WorldBattle
 } from './worldBattles';
@@ -40,23 +32,16 @@ import { createBattleRouteIndex } from './battleRoutes';
 import { createBattleAftermath } from './battleAftermath';
 import { createBattlePlayback, type BattleMoveEvent } from './battlePlayback';
 import { captureBattleScene } from './battleScene';
-import { findGoblinContact, findTileContacts } from './encounters';
+import { findGoblinContact } from './encounters';
+import { createNpcBattleRecruitment } from './npcBattleRecruitment';
 import { createInventoryService } from './inventory/store';
 import { STARTING_LOADOUTS } from './inventory/loadouts';
 import type { ItemId, InventorySnapshot } from './inventory/types';
-import {
-  advanceSearch,
-  noInteraction,
-  openTileActions,
-  startSearch,
-  takeFoundStack,
-  type InteractionState,
-  type RandomSource
-} from './interactions';
+import type { InteractionState, RandomSource } from './interactions';
+import { createExplorationActions } from './explorationActions';
 import { createSearchKnowledge } from './searchKnowledge';
 import { createSnapshotPublisher } from './snapshotPublisher';
 import { tileCenterInViewport, type WorldViewport } from './worldObservation';
-import { samePoint } from './worldCoordinates';
 
 export type GameMode = 'exploration' | 'battle' | 'result';
 export type Encounter = { goblinId: string; tile: Point };
@@ -92,16 +77,10 @@ const STEP = 1 / 60;
 const TIMER_TOLERANCE_SECONDS = 1e-9;
 /** World time that passes when the player ends a battle turn. */
 const WORLD_SECONDS_PER_PLAYER_TURN = 3;
-const NPC_KINDS = ['adventurer', 'goblin'] as const;
-type NpcKind = (typeof NPC_KINDS)[number];
-const APPROACH_EDGE = {
-  player: 'west',
-  adventurer: 'west',
-  goblin: 'east'
-} as const satisfies Record<BattleArrival['kind'], BattleArrival['approachEdge']>;
 /** Battle commands always defer turn and outcome to the controller's boundary. */
 const DEFERRED = { deferTurn: true, deferOutcome: true } as const;
 const unavailable = { ok: false as const, error: 'unavailable' as const };
+type CommandResult = { ok: boolean };
 
 /**
  * Coordinates one play session: exploration input, the fixed-step world
@@ -127,7 +106,7 @@ export function createGameController(
     tiles: reader,
     settlements: map.settlements
   });
-  const npcs = { adventurer: adventurers, goblin: goblins };
+  let worldStep = 0;
   const registry = createWorldBattleRegistry();
   const battleRoutes = createBattleRouteIndex(reader);
   const inventoryService = createInventoryService();
@@ -143,6 +122,15 @@ export function createGameController(
     adventurers,
     goblins
   });
+  const recruitment = createNpcBattleRecruitment({
+    map,
+    tiles: reader,
+    registry,
+    routes: battleRoutes,
+    adventurers,
+    goblins,
+    worldStep: () => worldStep
+  });
 
   const register = (id: string, kind: keyof typeof STARTING_LOADOUTS) =>
     inventoryService.register(
@@ -151,40 +139,27 @@ export function createGameController(
       STARTING_LOADOUTS[kind].stacks
     );
   const playerInventory = register('player', 'player');
-  for (const kind of NPC_KINDS)
-    for (const actor of npcs[kind].snapshots()) register(actor.id, kind);
+  for (const actor of adventurers.snapshots()) register(actor.id, 'adventurer');
+  for (const actor of goblins.snapshots()) register(actor.id, 'goblin');
 
   let session: SessionState = { kind: 'exploration' };
   let battleNotice: BattleNotice | null = null;
-  let interaction: InteractionState = noInteraction();
-  let inventoryPause = false;
-  let inventorySessionOpen = false;
+  const actions = createExplorationActions({
+    movement,
+    tiles: reader,
+    inventories: inventoryService,
+    searchKnowledge,
+    random,
+    isExploring: () => session.kind === 'exploration'
+  });
   let worldViewport: WorldViewport | null = null;
-  let worldStep = 0;
   // A command can spend the last available action at the same time as it
   // moves.  Its rules state is committed immediately, but the next turn must
   // wait until the visible route has finished.
   let pendingBoundary: { battleId: BattleId; advanceWorld: boolean } | undefined;
 
-  const closeInteraction = () => {
-    interaction = noInteraction();
-  };
-  const closeInventorySession = () => {
-    inventoryPause = false;
-    inventorySessionOpen = false;
-  };
   const isCommitted = (actorId: string) => registry.membership(actorId) !== undefined;
   const selected = () => (session.kind === 'battle' ? registry.get(session.battleId) : undefined);
-  const arrivalFor = (id: string, kind: BattleArrival['kind']): BattleArrival => ({
-    id,
-    kind,
-    approachEdge: APPROACH_EDGE[kind],
-    arrivalStep: worldStep
-  });
-  /** Queues an NPC already standing on a battle's tile and holds it there. */
-  const enlistNpc = (battleId: BattleId, id: string, kind: NpcKind) => {
-    if (registry.queue(battleId, arrivalFor(id, kind))) npcs[kind].holdForBattle(id);
-  };
 
   // ---- Snapshots ---------------------------------------------------------
 
@@ -214,13 +189,18 @@ export function createGameController(
       selectedBattleId: active?.id ?? null,
       playerEntry,
       inventory: playerInventory.snapshot(),
-      interaction: structuredClone(interaction),
+      interaction: structuredClone(actions.state()),
       searchCueTiles: cues.tiles,
       searchCueRevision: cues.revision
     };
   };
   const publisher = createSnapshotPublisher(snapshot);
   const notify = publisher.publish;
+  /** Publishes after a command that reports success, and passes its result through. */
+  const notifyIf = <R extends boolean | CommandResult>(result: R): R => {
+    if (typeof result === 'boolean' ? result : result.ok) notify();
+    return result;
+  };
   let cueCache: { revision: number; tiles: Point[] } | undefined;
   const searchCueTiles = (): readonly Readonly<Point>[] => {
     if (cueCache?.revision !== searchKnowledge.revision()) cueCache = searchKnowledge.snapshot();
@@ -248,8 +228,7 @@ export function createGameController(
   const watchBattle = (battleId: BattleId, notice: BattleNotice) => {
     // Entering the battle screen is enough to know its location, even before admission.
     searchKnowledge.rememberBattle(battleId);
-    closeInventorySession();
-    closeInteraction();
+    actions.reset();
     session = { kind: 'battle', battleId };
     battleNotice = notice;
   };
@@ -262,27 +241,13 @@ export function createGameController(
     );
     goblins.holdForBattle(goblinId);
     watchBattle(value.id, initialBattleNotice());
-    battleRoutes.advance(registry.all());
-    assignResponders();
+    recruitment.refreshResponders();
     return value;
-  };
-  const beginNpcBattle = (tile: Point, adventurerId: string, goblinId: string) => {
-    if (registry.at(tile) || isCommitted(adventurerId) || isCommitted(goblinId)) return;
-    const battle = createBattle(
-      [
-        createCombatant(adventurerId, 'player', { col: 2, row: 4 }, 'adventurer'),
-        createCombatant(goblinId, 'goblin', { col: 6, row: 4 })
-      ],
-      captureBattleScene(reader, map, tile)
-    );
-    registry.create(tile, battle);
-    adventurers.holdForBattle(adventurerId);
-    goblins.holdForBattle(goblinId);
   };
   const joinBattle = (value: WorldBattle) => {
     if (isCommitted('player')) return;
     stopMovement(movement);
-    registry.queue(value.id, arrivalFor('player', 'player'));
+    registry.queue(value.id, recruitment.arrivalFor('player', 'player'));
     watchBattle(value.id, {
       message: 'Joining the battle at the next turn boundary.',
       revision: 0,
@@ -302,63 +267,7 @@ export function createGameController(
         return;
       }
     }
-    // Arriving alone at an occupied battle tile is still a reinforcement.
-    // Queueing never creates a battle, so with none active there is nothing to join.
-    if (registry.count())
-      for (const kind of NPC_KINDS)
-        npcs[kind].forEachActor((id, tile) => {
-          if (isCommitted(id)) return;
-          const battle = registry.at(tile);
-          if (battle) enlistNpc(battle.id, id, kind);
-        });
-    for (const contact of findTileContacts(adventurers, goblins, isCommitted)) {
-      const [leadAdventurer, ...otherAdventurers] = contact.adventurers;
-      const [leadGoblin, ...otherGoblins] = contact.goblins;
-      beginNpcBattle(contact.tile, leadAdventurer!, leadGoblin!);
-      const battle = registry.at(contact.tile);
-      if (!battle) continue;
-      for (const id of otherAdventurers) enlistNpc(battle.id, id, 'adventurer');
-      for (const id of otherGoblins) enlistNpc(battle.id, id, 'goblin');
-    }
-  };
-  /** Sends free NPCs near a battle walking toward it. Never creates or removes a battle. */
-  const assignResponders = () => {
-    if (map.disableBattleResponses || !registry.count()) return;
-    const battles = registry.all();
-    for (const kind of NPC_KINDS)
-      npcs[kind].forEachActor((id, tile) => {
-        if (isCommitted(id)) return;
-        const response = battleRoutes.nearestResponse(tile, battles);
-        if (!response) return;
-        const { battle, route, distance } = response;
-        if (npcs[kind].respondToBattleFor(id, battle.id, battle.tile, route))
-          registry.queue(battle.id, arrivalFor(id, kind), distance ? 'traveling' : 'waiting');
-      });
-  };
-  /** Registers responders' progress; arrived travelers become eligible for placement. */
-  const collectResponses = (value: WorldBattle) => {
-    const leadGoblin = value.battle.turnOrder.find(
-      (id) => value.battle.combatants[id]?.kind === 'goblin'
-    );
-    const responses = NPC_KINDS.map((kind) => ({ kind, list: npcs[kind].battleResponses() }));
-    for (const { kind, list } of responses)
-      for (const response of list) {
-        if (response.battleId !== value.id || isCommitted(response.id)) continue;
-        if (kind === 'goblin' && response.id === leadGoblin) continue;
-        const stage: BattleMemberStage = response.arrived ? 'waiting' : 'traveling';
-        registry.queue(value.id, { ...response, kind, arrivalStep: worldStep }, stage);
-      }
-    // Travelers are represented in the registry from commitment time; once
-    // their simulation reports arrival they become eligible for placement.
-    for (const { kind, list } of responses)
-      for (const response of list) {
-        const member = registry.membership(response.id);
-        if (!member || member.battleId !== value.id || !response.arrived) continue;
-        if (value.battle.combatants[response.id]) continue;
-        registry.setStage(response.id, 'waiting');
-        if (!value.arrivals.some((arrival) => arrival.id === response.id))
-          value.arrivals.push({ ...response, kind, arrivalStep: worldStep });
-      }
+    recruitment.resolveContacts();
   };
 
   // ---- Battle progression ------------------------------------------------
@@ -516,29 +425,15 @@ export function createGameController(
       advanceMovement(movement, dt);
       checkpoints.visit(movement.tile);
       resolveContacts();
-      battleRoutes.advance(registry.all());
-      assignResponders();
+      recruitment.refreshResponders();
       adventurers.step(dt);
       goblins.step(dt, npcTargets());
-      for (const value of registry.all()) collectResponses(value);
+      for (const value of registry.all()) recruitment.collectResponses(value);
       resolveContacts();
       afterContacts?.(dt);
-      battleRoutes.advance(registry.all());
-      assignResponders();
+      recruitment.refreshResponders();
       advanceBackgroundBattles(dt, selectedId);
     }
-  };
-  const advanceSearchStep = (dt: number) => {
-    if (interaction.kind !== 'searching') return;
-    const searching = interaction;
-    interaction = advanceSearch(
-      interaction,
-      dt,
-      inventoryService.groundAt(interaction.tile),
-      random
-    );
-    if (interaction.kind === 'results')
-      searchKnowledge.completeSearch(searching.tile, interaction.foundAny);
   };
   const tick = (deltaSeconds: number) => {
     const elapsed = Math.max(0, deltaSeconds);
@@ -554,17 +449,13 @@ export function createGameController(
       resolveContacts();
       return;
     }
-    if (interaction.kind === 'searching') {
-      advanceWorld(elapsed, undefined, advanceSearchStep);
+    if (actions.isSearching()) {
+      advanceWorld(elapsed, undefined, actions.advanceSearchStep);
       notify();
       return;
     }
-    if (inventoryPause && movement.route.length) {
-      // Inventory never strands the player between tiles: finish precisely the
-      // current edge, then discard the remaining route before world contacts.
-      advanceMovement(movement, 1 / TILES_PER_SECOND);
-      stopMovement(movement);
-    }
+    // Settle before world contacts, so an open inventory never leaves a route running.
+    actions.settleInventoryPause();
     advanceWorld(elapsed);
     notify();
   };
@@ -572,8 +463,7 @@ export function createGameController(
   // ---- Player commands ---------------------------------------------------
 
   const requestDestination = (requested: Point) => {
-    if (session.kind !== 'exploration' || inventoryPause || interaction.kind !== 'none')
-      return null;
+    if (!actions.acceptsRoutes()) return null;
     const plan = planNavigation(reader, movement.tile, requested);
     if (!plan) return null;
     movement.route = plan.route;
@@ -583,21 +473,9 @@ export function createGameController(
   const pointerDown = (input: PointerInput) => {
     if (!acceptsPointer(input.pointerType, input.button)) return null;
     const requested = tilePointFromPointer(input);
-    if (interaction.kind === 'menu' && !samePoint(requested, movement.tile)) {
-      closeInteraction();
-      return requestDestination(requested);
-    }
-    if (
-      session.kind === 'exploration' &&
-      interaction.kind === 'none' &&
-      !movement.route.length &&
-      samePoint(requested, movement.tile)
-    ) {
-      interaction = openTileActions(requested, Boolean(reader.getTile(requested)?.walkable));
-      notify();
-      return requested;
-    }
-    return requestDestination(requested);
+    if (actions.tapTile(requested) === 'route') return requestDestination(requested);
+    notify();
+    return requested;
   };
   const dispatchBattle = (command: BattleCommand) => {
     const value = selected();
@@ -612,49 +490,6 @@ export function createGameController(
     session = { kind: 'exploration' };
     notify();
   };
-  const openInventory = () => {
-    if (session.kind !== 'exploration' || interaction.kind !== 'none') return false;
-    inventoryPause = true;
-    inventorySessionOpen = true;
-    if (!movement.route.length) movement.destination = null;
-    return true;
-  };
-  const dropItem = (id: ItemId, quantity: number) => {
-    if (session.kind !== 'exploration' || !inventorySessionOpen || movement.route.length)
-      return unavailable;
-    const result = inventoryService.drop('player', movement.tile, id, quantity);
-    if (result.ok) {
-      searchKnowledge.markTile(movement.tile);
-      notify();
-    }
-    return result;
-  };
-  const beginSearch = () => {
-    if (session.kind !== 'exploration' || inventorySessionOpen || interaction.kind === 'searching')
-      return false;
-    interaction = startSearch(interaction);
-    if (interaction.kind !== 'searching') return false;
-    stopMovement(movement);
-    notify();
-    return true;
-  };
-  const dismissInteraction = () => {
-    if (interaction.kind === 'searching') return false;
-    closeInteraction();
-    notify();
-    return true;
-  };
-  const takeFoundItem = (id: ItemId, quantity: number) => {
-    if (session.kind !== 'exploration' || interaction.kind !== 'results') return unavailable;
-    const found = interaction.found.find((stack) => stack.id === id)?.quantity ?? 0;
-    if (quantity > found) return { ok: false as const, error: 'missing-item' as const };
-    const result = inventoryService.takeGround('player', interaction.tile, id, quantity);
-    if (result.ok) {
-      interaction = takeFoundStack(interaction, id, quantity);
-      notify();
-    }
-    return result;
-  };
   const dropActorItem = (actorId: string, id: ItemId, quantity: number) => {
     if (actorId === 'player' || isCommitted(actorId)) return unavailable;
     const actor = [...adventurers.snapshots(), ...goblins.snapshots()].find(
@@ -662,16 +497,12 @@ export function createGameController(
     );
     if (!actor) return unavailable;
     const result = inventoryService.drop(actorId, actor.tile, id, quantity);
-    if (result.ok) {
-      if (
-        session.kind === 'exploration' &&
-        worldViewport &&
-        tileCenterInViewport(actor.tile, worldViewport)
-      )
-        searchKnowledge.markTile(actor.tile);
-      notify();
-    }
-    return result;
+    const seen =
+      session.kind === 'exploration' &&
+      worldViewport &&
+      tileCenterInViewport(actor.tile, worldViewport);
+    if (result.ok && seen) searchKnowledge.markTile(actor.tile);
+    return notifyIf(result);
   };
 
   return {
@@ -703,14 +534,14 @@ export function createGameController(
     /** Renderer reads: live, uncloned values that callers must not mutate. */
     battleSummaries: () => registry.summaries(),
     searchCueTiles,
-    interactionState: (): Readonly<InteractionState> => interaction,
+    interactionState: actions.state,
     inventory: () => playerInventory.snapshot(),
-    openInventory,
-    closeInventory: closeInventorySession,
-    dropItem,
-    startSearch: beginSearch,
-    closeInteraction: dismissInteraction,
-    takeFoundItem,
+    openInventory: actions.openInventory,
+    closeInventory: actions.closeInventory,
+    dropItem: (id: ItemId, quantity: number) => notifyIf(actions.dropItem(id, quantity)),
+    startSearch: () => notifyIf(actions.beginSearch()),
+    closeInteraction: () => notifyIf(actions.dismiss()),
+    takeFoundItem: (id: ItemId, quantity: number) => notifyIf(actions.takeFoundItem(id, quantity)),
     groundAt: inventoryService.groundAt,
     inventoryFor: (actorId: string) => inventoryService.inventory(actorId)?.snapshot() ?? null,
     dropActorItem,

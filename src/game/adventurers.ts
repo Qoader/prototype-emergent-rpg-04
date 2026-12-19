@@ -1,12 +1,14 @@
 import { advanceMovement, createMovement, type Facing } from './movement';
 import { isTraversableRoute } from './domainTiles';
+import {
+  advanceTowardBattle,
+  createBattleCommitments,
+  type BattleCommitment
+} from './npcBattleCommitment';
+import { createNpcRoster } from './npcRoster';
+import { seededRandom } from './seededRandom';
 import type { Point, Settlement, TileReader, WorldMap } from './types';
-export type BattleResponseSnapshot = {
-  id: string;
-  battleId?: string;
-  arrived: boolean;
-  approachEdge: 'north' | 'east' | 'south' | 'west';
-};
+import { cardinalNeighbors, containsPoint, samePoint, tileKey as key } from './worldCoordinates';
 
 export type AdventurerPhase = 'roaming' | 'returning' | 'traveling';
 export type AdventurerSnapshot = {
@@ -22,23 +24,8 @@ export type AdventurerSnapshot = {
 };
 
 const SPEED = 3;
-const key = (p: Point) => `${p.col},${p.row}`;
-const dirs = [
-  { col: 0, row: -1 },
-  { col: 1, row: 0 },
-  { col: 0, row: 1 },
-  { col: -1, row: 0 }
-];
+const STEP_SECONDS = 1 / 60;
 const randomRange = (r: () => number, min: number, max: number) => min + r() * (max - min);
-const seeded = (seed: number, id: string) => {
-  let h = (seed ^ 2166136261) >>> 0;
-  for (const c of id) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
-  return () => {
-    h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0;
-    h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0;
-    return ((h ^ (h >>> 16)) >>> 0) / 0x100000000;
-  };
-};
 
 function path(
   reader: TileReader,
@@ -55,12 +42,7 @@ function path(
   const queue = [start];
   const came = new Map<number, Point>();
   const seen = new Set([startId]);
-  const inside = (p: Point) =>
-    !bounds ||
-    (p.col >= bounds.left &&
-      p.col <= bounds.right &&
-      p.row >= bounds.top &&
-      p.row <= bounds.bottom);
+  const inside = (p: Point) => !bounds || containsPoint(bounds, p);
   for (let i = 0; i < queue.length; i += 1) {
     const current = queue[i]!;
     if (id(current) === goalId) {
@@ -72,8 +54,7 @@ function path(
       }
       return route.reverse();
     }
-    for (const d of dirs) {
-      const n = { col: current.col + d.col, row: current.row + d.row };
+    for (const n of cardinalNeighbors(current)) {
       const nId = id(n);
       if (!inside(n) || !reader.getTile(n)?.walkable || !allowed(n) || seen.has(nId)) continue;
       seen.add(nId);
@@ -100,7 +81,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
   const states = settlements.map((settlement) => {
     const id = `adventurer-${settlement.id}`;
     const movement = createMovement({ col: settlement.col, row: settlement.row });
-    const random = seeded(map.seed ?? 0, id);
+    const random = seededRandom(map.seed ?? 0, id);
     return {
       id,
       settlement,
@@ -114,15 +95,24 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
       pause: 0,
       target: null as Point | null,
       finishingRoamStep: false,
-      battle: null as {
-        battleId?: string;
-        destination: Point;
-        arrived: boolean;
-        approachEdge: BattleResponseSnapshot['approachEdge'];
-      } | null,
-      battleRetry: 0
+      battle: null as BattleCommitment | null
     };
   });
+  type State = (typeof states)[number];
+  const walkable = (p: Point) => reader.getTile(p)?.walkable === true;
+  /** Routes an adventurer to its settlement's centre, staying inside its walls when `bounded`. */
+  const routeHome = (state: State, bounded = true) => {
+    const home = { col: state.settlement.col, row: state.settlement.row };
+    state.movement.route =
+      path(
+        reader,
+        state.movement.tile,
+        home,
+        walkable,
+        bounded ? state.settlement.bounds : undefined
+      ) ?? [];
+    state.movement.destination = home;
+  };
   const localTargets = new Map<string, Point[]>();
   const local = (s: Settlement) => {
     let result = localTargets.get(s.id);
@@ -135,17 +125,8 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     for (let index = 0; index < queue.length; index += 1) {
       const current = queue[index]!;
       result.push(current);
-      for (const d of dirs) {
-        const next = { col: current.col + d.col, row: current.row + d.row };
-        if (
-          next.col < s.bounds.left ||
-          next.col > s.bounds.right ||
-          next.row < s.bounds.top ||
-          next.row > s.bounds.bottom ||
-          seen.has(key(next)) ||
-          !reader.getTile(next)?.walkable
-        )
-          continue;
+      for (const next of cardinalNeighbors(current)) {
+        if (!containsPoint(s.bounds, next) || seen.has(key(next)) || !walkable(next)) continue;
         seen.add(key(next));
         queue.push(next);
       }
@@ -157,13 +138,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     const t = reader.getTile(p);
     if (!t?.walkable) return false;
     if (isTraversableRoute(t.kind)) return true;
-    return settlements.some(
-      (s) =>
-        p.col >= s.bounds.left &&
-        p.col <= s.bounds.right &&
-        p.row >= s.bounds.top &&
-        p.row <= s.bounds.bottom
-    );
+    return settlements.some((s) => containsPoint(s.bounds, p));
   };
   // Road routes are static for a world: cache them by exact start tile and
   // destination, and hand out copies because movement consumes its route.
@@ -177,7 +152,7 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     }
     return route && [...route];
   };
-  const chooseTravel = (state: (typeof states)[number]) => {
+  const chooseTravel = (state: State) => {
     const candidates = [
       ...new Set((adjacency.get(state.settlement.id) ?? []).filter((id) => byId.has(id)))
     ];
@@ -201,26 +176,9 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     }
     return false;
   };
-  const tickOne = (state: (typeof states)[number], dt: number) => {
-    state.battleRetry = Math.max(0, state.battleRetry - dt);
+  const tickOne = (state: State, dt: number) => {
     if (state.battle) {
-      if (!state.battle.arrived) {
-        const before = { ...state.movement.tile };
-        advanceMovement(state.movement, dt, 5);
-        if (!state.movement.route.length) {
-          state.battle.arrived = true;
-          const dx = state.movement.tile.col - before.col,
-            dy = state.movement.tile.row - before.row;
-          state.battle.approachEdge =
-            Math.abs(dx) >= Math.abs(dy)
-              ? dx >= 0
-                ? 'west'
-                : 'east'
-              : dy >= 0
-                ? 'north'
-                : 'south';
-        }
-      }
+      advanceTowardBattle(state, dt);
       return;
     }
     const before = state.movement.route.length;
@@ -242,31 +200,13 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
       state.phase = 'returning';
       state.target = null;
       state.finishingRoamStep = state.movement.route.length > 0;
-      if (!state.finishingRoamStep) {
-        state.movement.route =
-          path(
-            reader,
-            state.movement.tile,
-            { col: state.settlement.col, row: state.settlement.row },
-            (p) => reader.getTile(p)?.walkable === true,
-            state.settlement.bounds
-          ) ?? [];
-        state.movement.destination = { col: state.settlement.col, row: state.settlement.row };
-      }
+      if (!state.finishingRoamStep) routeHome(state);
     }
     if (state.phase === 'returning') {
       advanceMovement(state.movement, dt, SPEED);
       if (state.finishingRoamStep && !state.movement.route.length) {
         state.finishingRoamStep = false;
-        state.movement.route =
-          path(
-            reader,
-            state.movement.tile,
-            { col: state.settlement.col, row: state.settlement.row },
-            (p) => reader.getTile(p)?.walkable === true,
-            state.settlement.bounds
-          ) ?? [];
-        state.movement.destination = { col: state.settlement.col, row: state.settlement.row };
+        routeHome(state);
         return;
       }
       if (!state.movement.route.length) {
@@ -282,21 +222,13 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     }
     if (!state.movement.route.length) {
       const here = state.movement.tile;
-      const candidates = local(state.settlement).filter(
-        (p) => p.col !== here.col || p.row !== here.row
-      );
+      const candidates = local(state.settlement).filter((p) => !samePoint(p, here));
       state.target = candidates.length
         ? candidates[Math.floor(state.random() * candidates.length)]!
         : null;
       if (state.target)
         state.movement.route =
-          path(
-            reader,
-            state.movement.tile,
-            state.target,
-            (p) => reader.getTile(p)?.walkable === true,
-            state.settlement.bounds
-          ) ?? [];
+          path(reader, state.movement.tile, state.target, walkable, state.settlement.bounds) ?? [];
       state.movement.destination = state.target;
       if (!state.movement.route.length) state.pause = randomRange(state.random, 1, 3);
     }
@@ -304,12 +236,16 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
     if (before > 0 && !state.movement.route.length) state.pause = randomRange(state.random, 1, 3);
   };
   let accumulator = 0;
+  /** Fixed-step driver for callers without their own clock; frames are capped at 0.1 s. */
   const tick = (delta: number) => {
     accumulator += Math.min(Math.max(0, delta), 0.1);
-    while (accumulator >= 1 / 60) {
-      for (const state of states) tickOne(state, 1 / 60);
-      accumulator -= 1 / 60;
+    while (accumulator >= STEP_SECONDS) {
+      for (const state of states) tickOne(state, STEP_SECONDS);
+      accumulator -= STEP_SECONDS;
     }
+  };
+  const step = (delta: number) => {
+    for (const state of states) tickOne(state, delta);
   };
   const snapshots = () =>
     states.map((s): AdventurerSnapshot => ({
@@ -323,142 +259,23 @@ export function createAdventurerSimulation(map: WorldMap, reader: TileReader) {
       previousSettlementId: s.previous,
       destinationSettlementId: s.destination
     }));
-  const step = (delta: number) => {
-    for (const state of states) tickOne(state, delta);
-  };
-  /** Allocation-free read of live actor state; callers must not retain or mutate the values. */
-  const forEachActor = (
-    visit: (
-      id: string,
-      tile: Readonly<Point>,
-      position: Readonly<{ x: number; y: number }>,
-      facing: Facing,
-      walking: boolean
-    ) => void
-  ) => {
-    for (const state of states)
-      visit(
-        state.id,
-        state.movement.tile,
-        state.movement.position,
-        state.movement.facing,
-        state.movement.route.length > 0
-      );
-  };
-  const respondToBattle = (destination: Point, detect: Point) => {
-    for (const state of states) {
-      if (
-        state.battle ||
-        (state.movement.tile.col - detect.col) ** 2 + (state.movement.tile.row - detect.row) ** 2 >
-          64
-      )
-        continue;
-      if (state.battleRetry > 0) continue;
-      const route = path(
-        reader,
-        state.movement.tile,
-        destination,
-        (p) => reader.getTile(p)?.walkable === true
-      );
-      state.battleRetry = 0.2;
-      if (route) {
-        state.movement.route = route;
-        state.movement.destination = destination;
-        state.battle = {
-          destination: { ...destination },
-          arrived: route.length === 0,
-          approachEdge: 'west'
-        };
-      }
-    }
-  };
-  const battleResponses = (): BattleResponseSnapshot[] =>
-    states
-      .filter((s) => s.battle)
-      .map((s) => ({
-        id: s.id,
-        battleId: s.battle!.battleId,
-        arrived: s.battle!.arrived,
-        approachEdge: s.battle!.approachEdge
-      }));
-  const respondToBattleFor = (
-    id: string,
-    battleId: string,
-    destination: Point,
-    suppliedRoute?: Point[]
-  ) => {
-    const state = states.find((value) => value.id === id);
-    if (!state || state.battle) return false;
-    const route =
-      suppliedRoute ??
-      path(reader, state.movement.tile, destination, (p) => reader.getTile(p)?.walkable === true);
-    if (!route || route.length > 64) return false;
-    state.movement.route = route;
-    state.movement.destination = destination;
-    state.battle = {
-      battleId,
-      destination: { ...destination },
-      arrived: route.length === 0,
-      approachEdge: 'west'
-    };
-    return true;
-  };
-  const setParticipant = (id: string, value: boolean) => {
-    const state = states.find((s) => s.id === id);
-    if (!state?.battle) return;
-    if (!value) state.battle = null;
-    else state.battle.arrived = true;
-  };
-  /** Battle registry hook for combat started by NPC contact (without a global response wave). */
-  const holdForBattle = (id: string) => {
-    const state = states.find((s) => s.id === id);
-    if (!state) return false;
-    state.movement.route = [];
-    state.movement.destination = null;
-    state.battle = { destination: { ...state.movement.tile }, arrived: true, approachEdge: 'west' };
-    return true;
-  };
-  const releaseBattle = (id: string) => {
-    const state = states.find((s) => s.id === id);
-    if (!state?.battle) return false;
-    state.battle = null;
-    return true;
-  };
-  const clearBattleResponses = () => {
-    for (const state of states)
-      if (state.battle) {
-        // Arrived allies recover to their associated settlement; incoming NPCs
-        // simply continue from the point where the encounter ended.
-        if (state.battle.arrived) {
-          const goal = { col: state.settlement.col, row: state.settlement.row };
-          state.movement.route =
-            path(reader, state.movement.tile, goal, (p) => reader.getTile(p)?.walkable === true) ??
-            [];
-          state.movement.destination = goal;
-          state.phase = 'returning';
-        }
-        state.battle = null;
-      }
-  };
-  const remove = (id: string) => {
-    const index = states.findIndex((state) => state.id === id);
-    if (index < 0) return false;
-    states.splice(index, 1);
-    return true;
-  };
   return {
     tick,
     step,
     snapshots,
-    forEachActor,
-    respondToBattle,
-    respondToBattleFor,
-    battleResponses,
-    setParticipant,
-    holdForBattle,
-    releaseBattle,
-    clearBattleResponses,
-    remove
+    ...createNpcRoster(states),
+    ...createBattleCommitments(states, {
+      defaultEdge: 'west',
+      setRoute: (state, route, destination) => {
+        state.movement.route = route;
+        state.movement.destination = destination;
+      },
+      // Arrived allies recover to their settlement, by any walkable route.
+      returnHome: (state) => {
+        routeHome(state, false);
+        state.phase = 'returning';
+      }
+    })
   };
 }
 

@@ -2,14 +2,26 @@ import { Graphics } from 'pixi.js';
 import type { FillInput } from 'pixi.js';
 import type {
   CapturedTileAppearance,
-  Country,
+  FortificationOrientation,
   GroundKind,
   Point,
+  RouteConnections,
   Tile,
   TileKind,
   WorldMap
 } from './types';
-import { TILE_SIZE, tileAt } from './map';
+import { TILE_SIZE } from './map';
+import {
+  fortificationOrientation,
+  fortificationPalette,
+  isOverhangingTerrain,
+  isRouteKind,
+  NEUTRAL_PALETTE,
+  routeConnections,
+  tileArtSeed,
+  type FortificationPalette,
+  type OverhangingKind
+} from './tileAppearance';
 
 const PATH_WIDTH = 26;
 const colors: Record<TileKind, string> = {
@@ -27,98 +39,14 @@ const colors: Record<TileKind, string> = {
   gate: '#77736b',
   tower: '#68655f'
 };
-const variation = (col: number, row: number) => Math.abs((col * 13 + row * 7) % 11);
-const isRoute = (kind: TileKind | undefined) =>
-  kind === 'road' || kind === 'bridge' || kind === 'gate';
 
-export type RouteConnections = { north: boolean; east: boolean; south: boolean; west: boolean };
-export type FortificationOrientation =
-  | 'horizontal'
-  | 'vertical'
-  | 'corner-northwest'
-  | 'corner-northeast'
-  | 'corner-southwest'
-  | 'corner-southeast';
 export type FortificationSection = 'all' | 'upper' | 'lower';
 
-export const isOverhangingTerrain = (
-  kind: TileKind
-): kind is Extract<TileKind, 'forest' | 'rock' | 'hill' | 'wall' | 'gate' | 'tower'> =>
-  kind === 'forest' ||
-  kind === 'rock' ||
-  kind === 'hill' ||
-  kind === 'wall' ||
-  kind === 'gate' ||
-  kind === 'tower';
 export const overhangZIndex = (ownerRow: number): number => ownerRow * TILE_SIZE + 1;
 export const fortificationSectionZIndex = (
   ownerRow: number,
   section: Exclude<FortificationSection, 'all'>
 ): number => (section === 'upper' ? ownerRow * TILE_SIZE - 1 : (ownerRow + 1) * TILE_SIZE - 1);
-
-export function routeConnections(
-  map: WorldMap,
-  point: { col: number; row: number }
-): RouteConnections {
-  return {
-    north: isRoute(tileAt(map, { col: point.col, row: point.row - 1 })?.kind),
-    east: isRoute(tileAt(map, { col: point.col + 1, row: point.row })?.kind),
-    south: isRoute(tileAt(map, { col: point.col, row: point.row + 1 })?.kind),
-    west: isRoute(tileAt(map, { col: point.col - 1, row: point.row })?.kind)
-  };
-}
-
-const neutralCountry: Pick<Country, 'color' | 'banner'> = { color: '#777b82', banner: '#ded7c5' };
-
-function settlementFor(tile: Tile, map?: WorldMap) {
-  return map?.settlements?.find((settlement) => settlement.id === tile.settlementId);
-}
-
-export function fortificationOrientation(tile: Tile, map?: WorldMap): FortificationOrientation {
-  const settlement = settlementFor(tile, map);
-  if (settlement) {
-    const { left, top, right, bottom } = settlement.bounds;
-    const horizontal = tile.row === top || tile.row === bottom;
-    const vertical = tile.col === left || tile.col === right;
-    if (horizontal && vertical) {
-      if (tile.col === left && tile.row === top) return 'corner-northwest';
-      if (tile.col === right && tile.row === top) return 'corner-northeast';
-      if (tile.col === left && tile.row === bottom) return 'corner-southwest';
-      return 'corner-southeast';
-    }
-    if (horizontal) return 'horizontal';
-    if (vertical) return 'vertical';
-  }
-  const neighbors = map
-    ? routeConnections(map, tile)
-    : { north: false, east: false, south: false, west: false };
-  if (tile.kind === 'gate') {
-    if ((neighbors.north || neighbors.south) && !(neighbors.east || neighbors.west))
-      return 'horizontal';
-    if ((neighbors.east || neighbors.west) && !(neighbors.north || neighbors.south))
-      return 'vertical';
-  } else if (map) {
-    const northSouth = [
-      tileAt(map, { col: tile.col, row: tile.row - 1 }),
-      tileAt(map, { col: tile.col, row: tile.row + 1 })
-    ].some((candidate) => candidate?.kind === 'wall');
-    const eastWest = [
-      tileAt(map, { col: tile.col - 1, row: tile.row }),
-      tileAt(map, { col: tile.col + 1, row: tile.row })
-    ].some((candidate) => candidate?.kind === 'wall');
-    if (northSouth && !eastWest) return 'vertical';
-  }
-  return 'horizontal';
-}
-
-export function fortificationPalette(
-  tile: Tile,
-  map?: WorldMap
-): Pick<Country, 'color' | 'banner'> {
-  const settlement = settlementFor(tile, map);
-  const country = map?.countries?.find((candidate) => candidate.id === settlement?.countryId);
-  return country ? { color: country.color, banner: country.banner } : neutralCountry;
-}
 
 function drawGround(
   graphics: Graphics,
@@ -202,12 +130,7 @@ function drawOverhang(
   }
 }
 
-function drawFlag(
-  graphics: Graphics,
-  x: number,
-  y: number,
-  country: Pick<Country, 'color' | 'banner'>
-): void {
+function drawFlag(graphics: Graphics, x: number, y: number, country: FortificationPalette): void {
   graphics.rect(x, y - 15, 2, 17).fill('#4d4438');
   graphics.poly([x + 2, y - 14, x + 12, y - 11, x + 2, y - 7]).fill(country.color);
   graphics.poly([x + 2, y - 8, x + 12, y - 5, x + 2, y - 4]).fill(country.banner);
@@ -219,7 +142,7 @@ function drawFortification(
   ox: number,
   oy: number,
   orientation: FortificationOrientation = 'horizontal',
-  country: Pick<Country, 'color' | 'banner'> = neutralCountry,
+  country: FortificationPalette = NEUTRAL_PALETTE,
   section: FortificationSection = 'all'
 ): void {
   const stone = kind === 'tower' ? '#5f5d58' : '#77736b';
@@ -291,13 +214,13 @@ function drawFortification(
 
 function drawRoute(
   graphics: Graphics,
-  tile: Tile,
+  kind: TileKind,
   connections: RouteConnections,
   ox: number,
   oy: number,
   seed: number
 ): void {
-  const bridge = tile.kind === 'bridge';
+  const bridge = kind === 'bridge';
   const fill = bridge ? '#8b623e' : '#b89462';
   const shadow = bridge ? '#68452f' : '#98744f';
   const rect = (x: number, y: number, width: number, height: number, color: FillInput) =>
@@ -332,21 +255,57 @@ function drawRoute(
   }
 }
 
-/** Draw only the ground and route surface for one tile. */
-export function drawTileGround(graphics: Graphics, tile: Tile, map: WorldMap): void {
-  const ox = tile.col * TILE_SIZE;
-  const oy = tile.row * TILE_SIZE;
-  const seed = tile.appearanceSeed ?? variation(tile.col, tile.row);
-  if (isRoute(tile.kind)) {
-    const fallback: GroundKind = tile.kind === 'bridge' ? 'water' : 'grass';
-    drawGround(graphics, tile.groundKind ?? fallback, ox, oy, seed, tile.kind === 'bridge');
-    drawRoute(graphics, tile, routeConnections(map, tile), ox, oy, seed);
-  } else if (tile.kind === 'wall' || tile.kind === 'tower')
-    drawGround(graphics, 'grass', ox, oy, seed, true);
-  else drawGround(graphics, tile.kind, ox, oy, seed, true);
+type Fortification = { orientation: FortificationOrientation; palette: FortificationPalette };
+
+/** Ground, plus the route surface for paths. Walls and towers stand on grass. */
+function drawGroundLayer(
+  graphics: Graphics,
+  tile: Pick<Tile, 'kind' | 'groundKind'>,
+  ox: number,
+  oy: number,
+  seed: number,
+  connections: () => RouteConnections
+) {
+  if (isRouteKind(tile.kind)) {
+    const bridge = tile.kind === 'bridge';
+    drawGround(graphics, tile.groundKind ?? (bridge ? 'water' : 'grass'), ox, oy, seed, bridge);
+    drawRoute(graphics, tile.kind, connections(), ox, oy, seed);
+  } else {
+    const ground = tile.kind === 'wall' || tile.kind === 'tower' ? 'grass' : tile.kind;
+    drawGround(graphics, ground as GroundKind, ox, oy, seed, true);
+  }
 }
 
-/** Draw a tree, rock, or mountain into a foreground batch, reaching into the cell above. */
+/** A tree, rock, hill or fortification, reaching into the cell above. */
+function drawOverhangLayer(
+  graphics: Graphics,
+  kind: OverhangingKind,
+  ox: number,
+  oy: number,
+  fortification: () => Fortification,
+  section: FortificationSection
+) {
+  if (kind === 'forest' || kind === 'rock' || kind === 'hill')
+    drawOverhang(graphics, kind, ox, oy - TILE_SIZE / 2);
+  else {
+    const { orientation, palette } = fortification();
+    drawFortification(graphics, kind, ox, oy, orientation, palette, section);
+  }
+}
+
+/** Draw only the ground and route surface for one world tile. */
+export function drawTileGround(graphics: Graphics, tile: Tile, map: WorldMap): void {
+  drawGroundLayer(
+    graphics,
+    tile,
+    tile.col * TILE_SIZE,
+    tile.row * TILE_SIZE,
+    tileArtSeed(tile),
+    () => routeConnections(map, tile)
+  );
+}
+
+/** Draw a world tile's tree, rock, or fortification into a depth-sorted foreground batch. */
 export function drawTileOverhang(
   graphics: Graphics,
   tile: Tile,
@@ -354,85 +313,39 @@ export function drawTileOverhang(
   section: FortificationSection = 'all'
 ): void {
   if (!isOverhangingTerrain(tile.kind)) return;
-  const ox = tile.col * TILE_SIZE;
-  const oy = tile.row * TILE_SIZE;
-  if (tile.kind === 'forest' || tile.kind === 'rock' || tile.kind === 'hill')
-    drawOverhang(graphics, tile.kind, ox, oy - TILE_SIZE / 2);
-  else {
-    const orientation = tile.kind === 'tower' ? 'horizontal' : fortificationOrientation(tile, map);
-    drawFortification(
-      graphics,
-      tile.kind,
-      ox,
-      oy,
-      orientation,
-      fortificationPalette(tile, map),
-      section
-    );
-  }
+  drawOverhangLayer(
+    graphics,
+    tile.kind,
+    tile.col * TILE_SIZE,
+    tile.row * TILE_SIZE,
+    () => ({
+      orientation: tile.kind === 'tower' ? 'horizontal' : fortificationOrientation(tile, map),
+      palette: fortificationPalette(tile, map)
+    }),
+    section
+  );
 }
 
-/** Draw one complete tile, retained for callers that do not need depth sorting. */
-export function drawTileIllustration(graphics: Graphics, tile: Tile, map: WorldMap): void {
-  drawTileGround(graphics, tile, map);
-  drawTileOverhang(graphics, tile, map);
-}
-
-/** Draw a captured tile at another coordinate without changing its artwork seed. */
-export function drawTileAppearance(
-  graphics: Graphics,
-  source: Tile,
-  map: WorldMap,
-  destination: Point
-): void {
-  const tile = {
-    ...source,
-    col: destination.col,
-    row: destination.row,
-    appearanceSeed: source.appearanceSeed ?? variation(source.col, source.row)
-  };
-  drawTileIllustration(graphics, tile, map);
-}
-
-/** Draw an encounter-captured tile without consulting destination neighbors. */
+/** Draw an encounter-captured tile at `destination` without consulting its new neighbours. */
 export function drawCapturedTileAppearance(
   graphics: Graphics,
   appearance: CapturedTileAppearance,
   destination: Point
 ): void {
-  const source = appearance.tile;
-  const tile = {
-    ...source,
-    col: destination.col,
-    row: destination.row,
-    appearanceSeed: appearance.seed
-  };
+  const { tile, seed } = appearance;
   const ox = destination.col * TILE_SIZE;
   const oy = destination.row * TILE_SIZE;
-  if (isRoute(tile.kind)) {
-    drawGround(
-      graphics,
-      tile.groundKind ?? (tile.kind === 'bridge' ? 'water' : 'grass'),
-      ox,
-      oy,
-      appearance.seed,
-      tile.kind === 'bridge'
-    );
-    drawRoute(graphics, tile, appearance.connections, ox, oy, appearance.seed);
-  } else {
-    drawGround(graphics, tile.kind as GroundKind, ox, oy, appearance.seed, true);
-  }
-  if (isOverhangingTerrain(tile.kind)) {
-    if (tile.kind === 'forest' || tile.kind === 'rock' || tile.kind === 'hill')
-      drawOverhang(graphics, tile.kind, ox, oy - TILE_SIZE / 2);
-    else
-      drawFortification(
-        graphics,
-        tile.kind,
-        ox,
-        oy,
-        appearance.fortificationOrientation ?? 'horizontal',
-        appearance.palette ?? neutralCountry
-      );
-  }
+  drawGroundLayer(graphics, tile, ox, oy, seed, () => appearance.connections);
+  if (!isOverhangingTerrain(tile.kind)) return;
+  drawOverhangLayer(
+    graphics,
+    tile.kind,
+    ox,
+    oy,
+    () => ({
+      orientation: appearance.fortificationOrientation ?? 'horizontal',
+      palette: appearance.palette ?? NEUTRAL_PALETTE
+    }),
+    'all'
+  );
 }

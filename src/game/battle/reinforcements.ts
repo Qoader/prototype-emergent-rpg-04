@@ -1,14 +1,16 @@
 import type { Point } from '../types';
+import { tileKey as key } from '../worldCoordinates';
 import { createCombatant } from './rules';
 import type { BattleCombatant, BattleEvent, BattleState } from './types';
 
+/** The battlefield edge a reinforcement enters from. */
+export type ApproachEdge = 'north' | 'east' | 'south' | 'west';
 export type BattleArrival = {
   id: string;
   kind: 'player' | 'adventurer' | 'goblin';
-  approachEdge: 'north' | 'east' | 'south' | 'west';
+  approachEdge: ApproachEdge;
   arrivalStep: number;
 };
-const key = (p: Point) => `${p.col},${p.row}`;
 const edges = (state: BattleState, edge: BattleArrival['approachEdge']) => {
   const middle = (n: number) => Math.floor((n - 1) / 2);
   const raw: Point[] =
