@@ -74,8 +74,23 @@ fixtures around them.
   first battle.
 - **NPCs freeze after a battle** until the player presses Continue. A "next goblin
   finds the player" sequence will not happen on its own.
-- **Response radius:** NPCs only walk to battles within 8 tiles (squared distance 64)
-  and at most 64 steps away.
+- **Response radius:** NPCs only walk to battles within their notice radius (4 + wits:
+  8 tiles at archetype values) and at most 64 steps away. Wounded (below half HP) or
+  exhausted (below 30% stamina) NPCs don't respond at all.
+- **Stats vary per NPC.** Generated worlds give each NPC ±1 per attribute, which moves
+  its HP, notice radius, initiative and speed. Fixture maps that need exact numbers set
+  `statVariation: false`; scripted battles also set `combatRolls: false` so every attack
+  hits. `src/game/e2eSessionFixtures.ts` sets both for every browser scenario.
+- **HP persists between battles.** A second scripted encounter starts with the player
+  still wounded; `__startFixtureEncounter` restores the player first. Defeat restores
+  the player fully at the checkpoint.
+- **Fleeing:** a combatant on an edge cell may flee. Fled actors stay in `combatants`
+  with `fled: true` (use `inFight` from `battle/presence.ts`, not `hp > 0`), are released
+  at once and never re-enlisted in that battle, even standing on its tile. A player who
+  escapes gets 10 world seconds in which goblins neither chase nor engage them.
+- **Nerve:** an AI combatant at 0 nerve retreats instead of attacking. Killing one goblin
+  costs every other goblin in the battle 3 nerve, so multi-goblin fixtures can end with
+  goblins fleeing rather than dying.
 - **Goblins roam 16 tiles** from their nest. On the small fixture maps, a roaming goblin
   can reach any tile, including the battle tile.
 - **Every settlement spawns one adventurer at its centre.** A fixture settlement centred
@@ -93,6 +108,10 @@ fixtures around them.
   route as a required argument and does no path search of its own.
 
 ## E2E fixtures
+
+- `pnpm exec playwright test` once failed "loses through real turns and respawns" with
+  two canvases after Continue, then passed on two reruns: a timing flake under load, not
+  a rules bug. Rerun it on its own before you start debugging.
 
 - `src/game/gameSession.ts` builds the world. `src/game/e2eSessionFixtures.ts` replaces
   it with a deterministic scenario selected by query flags (`?battle-fixture`,

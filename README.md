@@ -38,6 +38,7 @@ World and rules (no Pixi or browser APIs):
 - `src/game/battleRoutes.ts` expands route fields around battles and picks the battle a free NPC should respond to.
 - `src/game/battleAftermath.ts` applies deaths (loot, inventory, removal) and dissolves finished battles.
 - `src/game/battlePlayback.ts` replays a committed battle move visually; `src/game/battleScene.ts` captures a battle's backdrop.
+- `src/game/stats/` owns every actor's attributes (`attributes.ts`), the values derived from them (`derived.ts`: attack, HP, MP, hit chance, initiative, notice radius, search, capacity, load, speed), persistent vitals (`vitals.ts`: HP, stamina, satiety) and consumable item effects. `actorStats.ts` is the per-session service the controller wires into battles, simulations and exploration. `src/game/battle/presence.ts` decides who is still in a fight (alive and not fled).
 - `src/game/checkpoints.ts` owns settlement-entry respawn checkpoints; `src/game/inventory/` owns items, stacks, ground drops, loot, and starting loadouts.
 - `src/game/camera.ts` and `src/game/location.ts` contain pure camera and world-location queries.
 - `src/game/tileAppearance.ts` answers how a tile looks (route joins, wall orientation, banner colours, artwork seed) without drawing it, so battle scene capture stays free of Pixi. `moduleLayering.test.ts` enforces this for the controller.
